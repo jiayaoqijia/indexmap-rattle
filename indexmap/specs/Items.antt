@@ -1,0 +1,58 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the methods of a set do to its items.
+
+from Prim.Native.Nat use ℕ
+from Rattle.indexmap.specs.Lists use item_at, moved, place, with_item
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.Bool use Bool, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use Lift
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+mod _ {T : Type 0} where
+  -- The item that passes the test. The items of a set differ, so at most one does.
+  abbrev pub found : (test : T → Bool) → List T → Option T
+  found test items = item_at (place test items) items
+
+  abbrev pub seen_item : Option (RefValue T) → Option T
+  seen_item none = none
+  seen_item (some item) = some item.now
+
+  -- A known item keeps its place, and the set goes on holding the old one. A new one goes to the end.
+  abbrev pub added : (eq : T → T → Bool) (item : T) → List T → List T
+  added eq item items = elim (place (eq item) items) [ some _ ↦ items | none ↦ items ++ [ item ] ]
+
+  -- The index of an item after that.
+  abbrev pub added_at : (eq : T → T → Bool) (item : T) → List T → ℕ
+  added_at eq item items = elim (place (eq item) items) [ some i ↦ i | none ↦ length items ]
+
+  -- These items one after another.
+  abbrev pub added_all : (eq : T → T → Bool) → List T → (into : List T) → List T
+  added_all _ [] into = into
+  added_all eq (item ∷ rest) into = added_all eq rest (added eq item into)
+
+  -- Some items came in, one after another.
+  abbrev pub AddsSome : (eq : T → T → Bool) (before after : List T) → Type 0
+  AddsSome eq before after = (items : List T) × (after ≡ added_all eq items before)
+
+  -- The items stay where they are, and new ones may come after them.
+  abbrev pub KeepsItems : (before after : List T) → Type 0
+  KeepsItems before after = (more : List T) × (after ≡ before ++ more)
+
+  -- `shift_insert` gives a known item this index, and else puts the new one there.
+  abbrev pub shift_added : (eq : T → T → Bool) (to : ℕ) (item : T) → List T → List T
+  shift_added eq to item items =
+      elim (place (eq item) items) [ some i ↦ moved i to items | none ↦ with_item to item items ]
+
+  -- The closure sees each item in turn, and says whether it stays.
+  mod _ {𝓁} {State : Type 0} (gives : State → RefValue T → Bool → State → Type 𝓁) where
+    abbrev pub RetainsItems : State → (before after : List T) → Type 𝓁
+    RetainsItems _ [] after = Lift {0, 𝓁} (after ≡ [])
+    RetainsItems state (item ∷ rest) after =
+        (is_kept : Bool) × (next : State) × (later : List T) × gives state (record { now = item }) is_kept next
+        × RetainsItems next rest later
+        × (after ≡ cond is_kept (item ∷ later) later)

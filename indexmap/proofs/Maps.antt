@@ -8,21 +8,27 @@ mod Maps {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 use Rattle.indexmap.crate.needs {𝓁} as needs
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
+from Rattle.core.specs.Sequences.Sort use Sorts
 from Rattle.core.specs.Traits.Cmp use IsEquivalence
 from Rattle.core.specs.Traits.Hash use Hashes
+from Rattle.indexmap.crate.proofs.Entering {𝓁} use Ready, ReadyAs, enters, ready_at, ready_below, ready_sound
 from Rattle.indexmap.crate.proofs.Lists use placed
+from Rattle.indexmap.crate.proofs.Mapped use map_reversed, map_sorted, map_swapped, map_without
+from Rattle.indexmap.crate.proofs.Orders {𝓁} use
+    exchange_comes, move_comes, pairs_exchanged, pairs_moved, retain_comes, retain_pairs,
+    reverse_comes, sort_comes, there_is, there_misses
 from Rattle.indexmap.crate.proofs.Pairs use
-    full_is, pair_at, pairs_length, pairs_set, pairs_swapped, pairs_take, pairs_without, picks, place_keys,
-    sound_keys, sound_nil, sound_push, sound_set, sound_swapped, sound_take, sound_without
+    Comes, full_is, pair_at, pairs_length, pairs_set, picks, place_keys, sound_keys,
+    sound_nil, sound_push, sound_set, sound_swapped, sound_take, sound_without, still_sound
 from Rattle.indexmap.specs use
-    Apart, IsSlotOf, Picks, Sound, against, change, entry_place, find, find_full, full, inserted, inserted_at, item_at, keys, last, pair_of, pairs_of, place,
+    Apart, Enters, IsSlotOf, Picks, Retains, Sound, against, change, entry_place, exchanged, find, find_full, full, inserted, inserted_at, item_at, keys, last, moved, pair_of, pairs_of, place,
     seen, swapped_out, value_of, with_value, without
 from Rattle.indexmap.types use entries-Entry
 from RattleOwnership.References use MutValue, RefValue
 from native.Bool use ltb
-from native.List use get_elem?, get_elem?-eq-none, length, set, take
+from native.List use get_elem?, get_elem?-eq-none, length, map-take, set, take
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], map-append, ◌++◌, ◌∷◌
+from std.List use List, Perm, [], map-append, reverse, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -116,11 +122,11 @@ located test list _ none says = place_keys test list ∙ says
 -- What an insertion does to the entries, by where the key was.
 mod _ {K V : Type 0} (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (laws : IsEquivalence eq) (key : K) (value : V)
     (hash : ℕ) (list new : List (entries-Entry K V)) (result : ℕ × Option V) where
-  abbrev Enters : Option ℕ → Type 0
-  Enters (some i) =
+  abbrev Stays : Option ℕ → Type 0
+  Stays (some i) =
       (entry : entries-Entry K V) × (get_elem? list i ≡ some entry) × (result ≡ (i, some entry.value))
       × (new ≡ set list i (record entry { value = value }))
-  Enters none =
+  Stays none =
       (result ≡ (length list, none)) × (new ≡ list ++ [ record { key = key; value = value; hash = hash } ])
 
   abbrev gives : ℕ → Option V → ℕ × Option V
@@ -131,7 +137,7 @@ mod _ {K V : Type 0} (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (la
   both found =
       (elim found [ some i ↦ i | none ↦ length (pairs_of list) ], value_of (item_at found (pairs_of list)))
 
-  entered : (found : Option ℕ) → entry_place (eq key) list ≡ found → Enters found → hashes key hash
+  entered : (found : Option ℕ) → entry_place (eq key) list ≡ found → Stays found → hashes key hash
       → Sound eq hashes list
       → Sound eq hashes new
         × (result ≡ (inserted_at eq key (pairs_of list), value_of (find (eq key) (pairs_of list))))
@@ -348,7 +354,7 @@ map-impl-IndexMap-K-V-S-swap_remove_full-returns-clause-after g known =
           let item = way.in-Some.field-0.0 in
           known.end-self ∙ ap (λ it. pairs_of it.list) way.self-entries-is
           ∙ ap pairs_of way.swap_out-key.ensures.after
-          ∙ pairs_swapped item known.fields_of-self.entries.list
+          ∙ map_swapped pair_of item known.fields_of-self.entries.list
               (at_bound list item way.swap_out-key.ensures.value)
           ∙ changes list known.args.self.old known.fields_of-self.is test swapped_out item
             (subst (Located test list known.fields_of-self.entries.table.slots) way.in-Some.is known.locate.ensures.value).0
@@ -401,7 +407,7 @@ map-impl-IndexMap-K-V-S-shift_remove_full-returns-clause-after g known =
           let item = way.in-Some.field-0.0 in
           known.end-self ∙ ap (λ it. pairs_of it.list) way.self-entries-is
           ∙ ap pairs_of way.shift_out-key.ensures.after
-          ∙ pairs_without item known.fields_of-self.entries.list
+          ∙ map_without pair_of item known.fields_of-self.entries.list
           ∙ changes list known.args.self.old known.fields_of-self.is test without item
             (subst (Located test list known.fields_of-self.entries.table.slots) way.in-Some.is known.locate.ensures.value).0
       | inr way ↦
@@ -449,7 +455,7 @@ map-impl-IndexMap-K-V-S-swap_remove_index-returns-clause-after g known =
       | inl way ↦
           let below = at_bound list item way.swap_out-key.ensures.value in
           known.end-self ∙ ap (λ it. pairs_of it.list) way.self-entries-is ∙ ap pairs_of way.swap_out-key.ensures.after
-          ∙ pairs_swapped item known.fields_of-self.entries.list
+          ∙ map_swapped pair_of item known.fields_of-self.entries.list
               below ∙ changes_at list known.args.self.old known.fields_of-self.is swapped_out item below
       | inr way ↦
           known.end-self ∙ ap (λ it. pairs_of it.list) way.self-entries-is
@@ -496,7 +502,7 @@ map-impl-IndexMap-K-V-S-shift_remove_index-returns-clause-after g known =
       | inl way ↦
           let below = at_bound list item way.shift_out-key.ensures.value in
           known.end-self ∙ ap (λ it. pairs_of it.list) way.self-entries-is ∙ ap pairs_of way.shift_out-key.ensures.after
-          ∙ pairs_without item known.fields_of-self.entries.list ∙ changes_at list known.args.self.old known.fields_of-self.is without item below
+          ∙ map_without pair_of item known.fields_of-self.entries.list ∙ changes_at list known.args.self.old known.fields_of-self.is without item below
       | inr way ↦
           known.end-self ∙ ap (λ it. pairs_of it.list) way.self-entries-is
           ∙ unchanged_at list known.args.self.old known.fields_of-self.is without item
@@ -533,7 +539,7 @@ pub map-impl-IndexMap-K-V-S-pop-returns-clause-after : needs.map-impl-IndexMap-K
 map-impl-IndexMap-K-V-S-pop-returns-clause-after g known =
     let list = known.fields_of-self.entries.list in
     let was = known.fields_of-self.is in
-    known.end-self ∙ ap pairs_of known.pop.ensures.after ∙ pairs_take (length list - 1) list
+    known.end-self ∙ ap pairs_of known.pop.ensures.after ∙ map-take pair_of (length list - 1) list
     ∙ ap (λ it. take (it - 1) (pairs_of list)) (sym (pairs_length list))
     ∙ ap (λ it. take (length it - 1) it) (sym was)
 
@@ -548,8 +554,197 @@ map-impl-IndexMap-K-V-S-truncate-invariant_of-self g known =
 
 pub map-impl-IndexMap-K-V-S-truncate-returns : needs.map-impl-IndexMap-K-V-S-truncate-returns-goal
 map-impl-IndexMap-K-V-S-truncate-returns g known =
-    known.end-self ∙ ap pairs_of known.truncate.ensures.value ∙ pairs_take known.args.len known.fields_of-self.entries.list
+    known.end-self ∙ ap pairs_of known.truncate.ensures.value ∙ map-take pair_of known.args.len known.fields_of-self.entries.list
     ∙ ap (take known.args.len) (sym known.fields_of-self.is)
+
+pub map-impl-IndexMap-K-V-S-swap_indices-invariant_of-self :
+    needs.map-impl-IndexMap-K-V-S-swap_indices-invariant_of-self-goal
+map-impl-IndexMap-K-V-S-swap_indices-invariant_of-self g known =
+    let list = known.fields_of-self.entries.list in
+    let (first, second, one_is, other_is, after) = known.exchange.ensures.value in
+    record {
+      sound =
+        still_sound g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) list _
+          (subst (Comes list) (sym after)
+            (exchange_comes list known.args.a known.args.b first second one_is other_is))
+          known.invariant_of-self.sound;
+    }
+
+pub map-impl-IndexMap-K-V-S-swap_indices-returns : needs.map-impl-IndexMap-K-V-S-swap_indices-returns-goal
+map-impl-IndexMap-K-V-S-swap_indices-returns g known =
+    let list = known.fields_of-self.entries.list in
+    let (first, second, one_is, other_is, after) = known.exchange.ensures.value in
+    known.end-self ∙ ap pairs_of after
+    ∙ pairs_exchanged list known.args.a known.args.b first second one_is other_is
+    ∙ ap (exchanged known.args.a known.args.b) (sym known.fields_of-self.is)
+
+pub map-impl-IndexMap-K-V-S-move_index-invariant_of-self :
+    needs.map-impl-IndexMap-K-V-S-move_index-invariant_of-self-goal
+map-impl-IndexMap-K-V-S-move_index-invariant_of-self g known =
+    let list = known.fields_of-self.entries.list in
+    let (entry, is, after) = known.relocate.ensures.value in
+    record {
+      sound =
+        still_sound g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) list _
+          (subst (Comes list) (sym after)
+            (move_comes list known.args.from known.args.to entry is
+              (omega only (known.if-len-to.is, known.len-len.ensures.value, ap length known.list.ensures.value))))
+          known.invariant_of-self.sound;
+    }
+
+pub map-impl-IndexMap-K-V-S-move_index-returns : needs.map-impl-IndexMap-K-V-S-move_index-returns-goal
+map-impl-IndexMap-K-V-S-move_index-returns g known =
+    let list = known.fields_of-self.entries.list in
+    let (entry, is, after) = known.relocate.ensures.value in
+    known.end-self ∙ ap pairs_of after ∙ pairs_moved list known.args.from known.args.to entry is
+    ∙ ap (moved known.args.from known.args.to) (sym known.fields_of-self.is)
+
+pub map-impl-IndexMap-K-V-S-reverse-invariant_of-self : needs.map-impl-IndexMap-K-V-S-reverse-invariant_of-self-goal
+map-impl-IndexMap-K-V-S-reverse-invariant_of-self g known =
+    let list = known.fields_of-self.entries.list in
+    record {
+      sound =
+        still_sound g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) list _
+          (subst (Comes list) (sym known.reverse.ensures.value) (reverse_comes list)) known.invariant_of-self.sound;
+    }
+
+pub map-impl-IndexMap-K-V-S-reverse-returns : needs.map-impl-IndexMap-K-V-S-reverse-returns-goal
+map-impl-IndexMap-K-V-S-reverse-returns g known =
+    known.end-self ∙ ap pairs_of known.reverse.ensures.value ∙ map_reversed pair_of known.fields_of-self.entries.list
+    ∙ ap reverse (sym known.fields_of-self.is)
+
+pub map-impl-IndexMap-K-V-S-sort_keys-invariant_of-self :
+    needs.map-impl-IndexMap-K-V-S-sort_keys-invariant_of-self-goal
+map-impl-IndexMap-K-V-S-sort_keys-invariant_of-self g known =
+    let list = known.fields_of-self.entries.list in
+    record {
+      sound =
+        still_sound g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) list _
+          (sort_comes list g.K-Ord.cmp g.K-Ord.total _ known.sort_keys.ensures.unnamed-2) known.invariant_of-self.sound;
+    }
+
+pub map-impl-IndexMap-K-V-S-sort_keys-returns-clause-permutes :
+    needs.map-impl-IndexMap-K-V-S-sort_keys-returns-clause-permutes-goal
+map-impl-IndexMap-K-V-S-sort_keys-returns-clause-permutes g known =
+    subst (λ it. Perm it known.args.self.new) (sym known.fields_of-self.is)
+      (subst (Perm (pairs_of known.fields_of-self.entries.list)) (sym known.end-self)
+        (std.List.Perm.map pair_of known.sort_keys.ensures.permutes))
+
+pub map-impl-IndexMap-K-V-S-sort_keys-returns-clause-sorts :
+    needs.map-impl-IndexMap-K-V-S-sort_keys-returns-clause-sorts-goal
+map-impl-IndexMap-K-V-S-sort_keys-returns-clause-sorts g known =
+    let list = known.fields_of-self.entries.list in
+    subst (λ it. Sorts (λ one other. g.K-Ord.cmp one.0 other.0) (record { old = it; new = known.args.self.new }))
+      (sym known.fields_of-self.is)
+      (subst
+        (λ it. Sorts (λ one other. g.K-Ord.cmp one.0 other.0) (record { old = pairs_of list; new = it }))
+        (sym known.end-self) (map_sorted pair_of (λ one other. g.K-Ord.cmp one.0 other.0) list _ known.sort_keys.ensures.unnamed-2))
+
+pub map-impl-IndexMap-K-V-S-shift_insert-move_index-allowed :
+    needs.map-impl-IndexMap-K-V-S-shift_insert-move_index-allowed-goal
+map-impl-IndexMap-K-V-S-shift_insert-move_index-allowed g known which =
+    let pairs = known.args.self.old in
+    inl
+      (there_misses g.K-PartialEq.eq known.args.key known.args.value pairs known.args.index
+        (subst (λ it. (length it ≤ inserted_at g.K-PartialEq.eq known.args.key pairs) ⊎ (length it ≤ known.args.index))
+          known.insert_full-from.ensures.after
+          (subst (λ it. (length known.borrow-insert_full.new ≤ it) ⊎ (length known.borrow-insert_full.new ≤ known.args.index))
+            (ap (λ it. it.0) known.insert_full-from.ensures.value) which)))
+
+pub map-impl-IndexMap-K-V-S-shift_insert-returns-clause-after :
+    needs.map-impl-IndexMap-K-V-S-shift_insert-returns-clause-after-goal
+map-impl-IndexMap-K-V-S-shift_insert-returns-clause-after g known =
+    let pairs = known.args.self.old in
+    known.move_index.ensures.value
+    ∙ ap (λ it. moved it known.args.index known.borrow-insert_full.new) (ap (λ it. it.0) known.insert_full-from.ensures.value)
+    ∙ ap (moved (inserted_at g.K-PartialEq.eq known.args.key pairs) known.args.index) known.insert_full-from.ensures.after
+    ∙ there_is g.K-PartialEq.eq known.args.key known.args.value pairs known.args.index
+
+pub map-impl-IndexMap-K-V-S-retain-invariant_of-self : needs.map-impl-IndexMap-K-V-S-retain-invariant_of-self-goal
+map-impl-IndexMap-K-V-S-retain-invariant_of-self g known =
+    let list = known.fields_of-self.entries.list in
+    record {
+      sound =
+        still_sound g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) list _
+          (retain_comes g.F-FnMut.post known.args.keep list _ known.retain.ensures.value) known.invariant_of-self.sound;
+    }
+
+pub map-impl-IndexMap-K-V-S-retain-returns : needs.map-impl-IndexMap-K-V-S-retain-returns-goal
+map-impl-IndexMap-K-V-S-retain-returns g known =
+    subst (λ it. Retains g.F-FnMut.post known.args.keep it known.args.self.new) (sym known.fields_of-self.is)
+      (subst (Retains g.F-FnMut.post known.args.keep (pairs_of known.fields_of-self.entries.list)) (sym known.end-self)
+        (retain_pairs g.F-FnMut.post known.args.keep known.fields_of-self.entries.list _ known.retain.ensures.value))
+
+pub map-impl-IndexMap-K-V-S-value_or-index_of-requires : needs.map-impl-IndexMap-K-V-S-value_or-index_of-requires-goal
+map-impl-IndexMap-K-V-S-value_or-index_of-requires g known =
+    picks g.K-PartialEq.eq g.K-Hash.hash g.K-PartialEq.eq g.K-Hash.hash (λ it. it) known.args.key g.S-BuildHasher.starts
+      known.hash_with-hash.result known.fields_of-self.entries.list g.K-Eq.laws g.K-Hash.respects_eq (λ _ _. refl)
+      (λ _ _. refl) g.S-SteadyHasher.is_steady known.hash_with-hash.ensures.value known.invariant_of-self.sound
+
+-- The entry that is lent, once the key has one.
+mod _ (g : _) (known : needs.map-impl-IndexMap-K-V-S-value_or-known-4 g) where
+  lent_ready : Ready g.K-PartialEq.eq known.args.key known.hash_with-hash.result (g.F-FnOnce.post known.args.make tt)
+      known.fields_of-self.entries.list known.match-index_of.self-entries.list known.match-index_of.item
+  lent_ready =
+      elim known.match-index_of.branch [
+        | inl way ↦
+            subst
+              (ReadyAs g.K-PartialEq.eq known.args.key known.hash_with-hash.result (g.F-FnOnce.post known.args.make tt)
+                known.fields_of-self.entries.list known.match-index_of.self-entries.list known.match-index_of.item)
+              (sym way.in-Some.is ∙ known.index_of.ensures.value)
+              (record { lower = (way.item-is, ap (λ it. it.list) way.self-entries-is) })
+        | inr way ↦
+            subst
+              (ReadyAs g.K-PartialEq.eq known.args.key known.hash_with-hash.result (g.F-FnOnce.post known.args.make tt)
+                known.fields_of-self.entries.list known.match-index_of.self-entries.list known.match-index_of.item)
+              (sym way.in-None.is ∙ known.index_of.ensures.value)
+              (way.make.result, way.make.ensures.value,
+                record {
+                  lower =
+                    (way.item-is ∙ way.push-item.ensures.value,
+                      ap (λ it. it.list) way.self-entries-is ∙ way.push-item.ensures.after);
+                })
+      ]
+
+pub map-impl-IndexMap-K-V-S-value_or-pair_mut-requires : needs.map-impl-IndexMap-K-V-S-value_or-pair_mut-requires-goal
+map-impl-IndexMap-K-V-S-value_or-pair_mut-requires g known =
+    ready_below g.K-PartialEq.eq known.args.key known.hash_with-hash.result (g.F-FnOnce.post known.args.make tt)
+      known.fields_of-self.entries.list known.match-index_of.self-entries.list known.match-index_of.item
+      (lent_ready g known.before)
+
+pub map-impl-IndexMap-K-V-S-value_or-invariant_of-self : needs.map-impl-IndexMap-K-V-S-value_or-invariant_of-self-goal
+map-impl-IndexMap-K-V-S-value_or-invariant_of-self g known =
+    let eq = g.K-PartialEq.eq in
+    let (entry, there, _, _, is) = known.pair_mut.ensures.value in
+    record {
+      sound =
+        subst (Sound eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash)) (sym is)
+          (sound_set eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) known.match-index_of.self-entries.list
+            known.match-index_of.item entry known.pair_mut.result.1.new there
+            (ready_sound eq known.args.key known.hash_with-hash.result (g.F-FnOnce.post known.args.make tt)
+              known.fields_of-self.entries.list known.match-index_of.self-entries.list known.match-index_of.item
+              (Hashes g.S-BuildHasher.starts g.K-Hash.hash) g.K-Eq.laws known.hash_with-hash.ensures.value
+              known.invariant_of-self.sound (lent_ready g known.before.before.before)));
+    }
+
+pub map-impl-IndexMap-K-V-S-value_or-returns : needs.map-impl-IndexMap-K-V-S-value_or-returns-goal
+map-impl-IndexMap-K-V-S-value_or-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let (entry, there, _, was, is) = known.pair_mut.ensures.value in
+    let lent : MutValue g.V.Value = record { old = known.pair_mut.result.1.old; new = known.borrow-pair_mut-2.new } in
+    subst (λ it. Enters eq known.args.key (g.F-FnOnce.post known.args.make tt) it known.args.self.new lent)
+      (sym known.fields_of-self.is)
+      (subst
+        (λ it. Enters eq known.args.key (g.F-FnOnce.post known.args.make tt)
+          (pairs_of known.fields_of-self.entries.list) it lent)
+        (sym known.end-self)
+        (enters eq known.args.key known.hash_with-hash.result (g.F-FnOnce.post known.args.make tt)
+          known.fields_of-self.entries.list known.match-index_of.self-entries.list known.match-index_of.item _ entry lent
+          there was
+          (is
+          ∙ ap (λ it. set known.match-index_of.self-entries.list known.match-index_of.item (record entry { value = it }))
+            known.end-value-field-1)
+          (lent_ready g known.before.before.before)))
 
 pub map-locate-find-requires-clause-picks : needs.map-locate-find-requires-clause-picks-goal
 map-locate-find-requires-clause-picks g known =

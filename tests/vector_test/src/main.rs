@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 // Replays the runs of calls in the files named on the command line, which tests/oracle wrote. It compares what each
-// call gives and leaves with what the Rust crate's map gave and had. Each run is done three times: with numbers as keys,
-// with numbers and a bad hasher, and with strings that are looked up by `&str`.
+// call gives and leaves with what the Rust crate gave and had. Each run is done three times: with numbers as keys, with
+// numbers and a bad hasher, and with strings that are looked up by `&str`.
 
 mod crowded;
 
 use crowded::Crowded;
-use indexmap::{IndexMap, SteadyHasher};
+use indexmap::{IndexMap, IndexSet, SteadyHasher};
+use std::lang::rust::native;
 use std::rc::Rc;
 
 #[derive(Drop)]
@@ -239,6 +240,38 @@ fn change<S: SteadyHasher + Default + Drop>(s: &mut IndexMap<usize, usize, S>, c
         s.extend(several(a, b));
     } else if name == b"from_iter" {
         *s = several(a, b).into_iter().collect();
+    } else if name == b"swap_indices" {
+        s.swap_indices(a, b);
+    } else if name == b"move_index" {
+        s.move_index(a, b);
+    } else if name == b"shift_insert" {
+        answer.extend(s.shift_insert(b, a, a + b));
+    } else if name == b"reverse" {
+        s.reverse();
+    } else if name == b"sort_keys" {
+        s.sort_keys();
+    } else if name == b"retain" {
+        s.retain(|key: &usize, value: &mut usize| {
+            answer.push(*key);
+            *value += b;
+            (*key + *value) % 4 != 0
+        });
+    } else if name == b"or_insert" {
+        let entry = s.entry(a);
+        answer.push(entry.index());
+        answer.push(*entry.key());
+        let value = entry.or_insert(b);
+        answer.push(*value);
+        *value += 1;
+    } else if name == b"or_insert_with" {
+        let mut asked = 0;
+        *s.entry(a).or_insert_with(|| {
+            asked = 1;
+            b
+        }) += 2;
+        answer.push(asked);
+    } else if name == b"or_default" {
+        *s.entry(a).or_default() += b;
     } else {
         panic!("no such call");
     }
@@ -260,7 +293,8 @@ fn passes<S: SteadyHasher + Default + Drop>(s: &mut IndexMap<usize, usize, S>, c
 type Named = IndexMap<String, usize>;
 
 fn spelled(key: usize) -> String {
-    format!("key {key}")
+    // With zeros, so that they have the order of the numbers.
+    format!("key {key:03}")
 }
 
 fn read(key: &str) -> usize {
@@ -350,6 +384,38 @@ fn named_answer(s: &mut Named, call: &Call) -> Option<Vec<usize>> {
         for (key, value) in several(a, b) {
             s.insert(spelled(key), value);
         }
+    } else if name == b"swap_indices" {
+        s.swap_indices(a, b);
+    } else if name == b"move_index" {
+        s.move_index(a, b);
+    } else if name == b"shift_insert" {
+        answer.extend(s.shift_insert(b, key, a + b));
+    } else if name == b"reverse" {
+        s.reverse();
+    } else if name == b"sort_keys" {
+        s.sort_keys();
+    } else if name == b"retain" {
+        s.retain(|key: &String, value: &mut usize| {
+            answer.push(read(key));
+            *value += b;
+            (read(key) + *value) % 4 != 0
+        });
+    } else if name == b"or_insert" {
+        let entry = s.entry(key);
+        answer.push(entry.index());
+        answer.push(read(entry.key()));
+        let value = entry.or_insert(b);
+        answer.push(*value);
+        *value += 1;
+    } else if name == b"or_insert_with" {
+        let mut asked = 0;
+        *s.entry(key).or_insert_with(|| {
+            asked = 1;
+            b
+        }) += 2;
+        answer.push(asked);
+    } else if name == b"or_default" {
+        *s.entry(key).or_default() += b;
     } else {
         // It changes nothing, and the maps of numbers test it.
         return None;
@@ -371,12 +437,207 @@ fn passes_named(s: &mut Named, call: &Call) -> bool {
     left == call.left
 }
 
+// ---- Sets
+
+fn items_of<S: SteadyHasher>(s: &IndexSet<usize, S>) -> Vec<usize> {
+    let mut all: Vec<usize> = Vec::new();
+    for item in s {
+        all.push(*item);
+    }
+    all
+}
+
+// The calls whose argument isn't an item.
+fn arranges<T, S>(s: &mut IndexSet<T, S>, call: &Call) -> bool
+where
+    T: native::Hash + native::Ord + Drop,
+    S: SteadyHasher,
+{
+    let (name, a, b) = (call.name, call.a, call.b);
+    if name == b"set_truncate" {
+        s.truncate(a);
+    } else if name == b"set_clear" {
+        s.clear();
+    } else if name == b"set_reserve" {
+        s.reserve(a);
+    } else if name == b"set_swap_indices" {
+        s.swap_indices(a, b);
+    } else if name == b"set_move_index" {
+        s.move_index(a, b);
+    } else if name == b"set_reverse" {
+        s.reverse();
+    } else if name == b"set_sort" {
+        s.sort();
+    } else {
+        return false;
+    }
+    true
+}
+
+fn passes_set<S: SteadyHasher + Default + Drop>(s: &mut IndexSet<usize, S>, call: &Call) -> bool {
+    let (name, a, b) = (call.name, call.a, call.b);
+    let mut answer: Vec<usize> = Vec::new();
+    if name == b"set_new" {
+        *s = IndexSet::with_capacity_and_hasher(a, S::default());
+    } else if name == b"set_insert" {
+        answer.push(s.insert(a) as usize);
+    } else if name == b"set_insert_full" {
+        let (index, is_new) = s.insert_full(a);
+        answer.push(index);
+        answer.push(is_new as usize);
+    } else if name == b"set_contains" {
+        answer.push(s.contains(&a) as usize);
+    } else if name == b"set_get" {
+        if let Some(item) = s.get(&a) {
+            answer.push(*item);
+        }
+    } else if name == b"set_get_index_of" {
+        answer.extend(s.get_index_of(&a));
+    } else if name == b"set_get_index" {
+        if let Some(item) = s.get_index(a) {
+            answer.push(*item);
+        }
+    } else if name == b"set_first" {
+        if let Some(item) = s.first() {
+            answer.push(*item);
+        }
+    } else if name == b"set_last" {
+        if let Some(item) = s.last() {
+            answer.push(*item);
+        }
+    } else if name == b"set_swap_take" {
+        answer.extend(s.swap_take(&a));
+    } else if name == b"set_swap_remove" {
+        answer.push(s.swap_remove(&a) as usize);
+    } else if name == b"set_swap_remove_index" {
+        answer.extend(s.swap_remove_index(a));
+    } else if name == b"set_shift_take" {
+        answer.extend(s.shift_take(&a));
+    } else if name == b"set_shift_remove" {
+        answer.push(s.shift_remove(&a) as usize);
+    } else if name == b"set_shift_remove_index" {
+        answer.extend(s.shift_remove_index(a));
+    } else if name == b"set_pop" {
+        answer.extend(s.pop());
+    } else if name == b"set_shift_insert" {
+        answer.push(s.shift_insert(b, a) as usize);
+    } else if name == b"set_retain" {
+        s.retain(|item: &usize| {
+            answer.push(*item);
+            (*item + a) % 4 != 0
+        });
+    } else if name == b"set_iter" {
+        let mut left = s.iter();
+        while let Some(item) = left.next_back() {
+            answer.push(*item);
+            answer.push(left.len());
+            if let Some(item) = left.next() {
+                answer.push(*item);
+            }
+        }
+    } else if name == b"set_into_iter" {
+        let mut copy: IndexSet<usize, S> = IndexSet::with_hasher(S::default());
+        for item in &*s {
+            copy.insert(*item);
+        }
+        let mut left = copy.into_iter();
+        while let Some(item) = left.next() {
+            answer.push(item);
+            answer.push(left.len());
+            answer.extend(left.next_back());
+        }
+    } else if name == b"set_extend" {
+        s.extend(several(a, b).into_iter().map(|pair: (usize, usize)| pair.0));
+    } else if name == b"set_from_iter" {
+        *s = several(a, b).into_iter().map(|pair: (usize, usize)| pair.0).collect();
+    } else if !arranges(s, call) {
+        panic!("no such call");
+    }
+    answer == call.answer
+        && items_of(s) == call.left
+        && s.len() == call.left.len()
+        && s.is_empty() == call.left.is_empty()
+}
+
+fn passes_named_set(s: &mut IndexSet<String>, call: &Call) -> bool {
+    let (name, a, b) = (call.name, call.a, call.b);
+    let item = spelled(a);
+    let mut answer: Vec<usize> = Vec::new();
+    let mut is_tested = true;
+    if name == b"set_new" {
+        *s = IndexSet::with_capacity(a);
+    } else if name == b"set_insert" {
+        answer.push(s.insert(item) as usize);
+    } else if name == b"set_insert_full" {
+        let (index, is_new) = s.insert_full(item);
+        answer.push(index);
+        answer.push(is_new as usize);
+    } else if name == b"set_contains" {
+        answer.push(s.contains(item.as_str()) as usize);
+    } else if name == b"set_get" {
+        if let Some(item) = s.get(item.as_str()) {
+            answer.push(read(item));
+        }
+    } else if name == b"set_get_index_of" {
+        answer.extend(s.get_index_of(item.as_str()));
+    } else if name == b"set_swap_take" {
+        if let Some(item) = s.swap_take(item.as_str()) {
+            answer.push(read(&item));
+        }
+    } else if name == b"set_swap_remove" {
+        answer.push(s.swap_remove(item.as_str()) as usize);
+    } else if name == b"set_swap_remove_index" {
+        if let Some(item) = s.swap_remove_index(a) {
+            answer.push(read(&item));
+        }
+    } else if name == b"set_shift_take" {
+        if let Some(item) = s.shift_take(item.as_str()) {
+            answer.push(read(&item));
+        }
+    } else if name == b"set_shift_remove" {
+        answer.push(s.shift_remove(item.as_str()) as usize);
+    } else if name == b"set_shift_remove_index" {
+        if let Some(item) = s.shift_remove_index(a) {
+            answer.push(read(&item));
+        }
+    } else if name == b"set_pop" {
+        if let Some(item) = s.pop() {
+            answer.push(read(&item));
+        }
+    } else if name == b"set_shift_insert" {
+        answer.push(s.shift_insert(b, item) as usize);
+    } else if name == b"set_retain" {
+        s.retain(|item: &String| {
+            answer.push(read(item));
+            (read(item) + a) % 4 != 0
+        });
+    } else if name == b"set_extend" || name == b"set_from_iter" {
+        if name == b"set_from_iter" {
+            *s = IndexSet::new();
+        }
+        for (item, _) in several(a, b) {
+            s.insert(spelled(item));
+        }
+    } else {
+        // The others change nothing, and the sets of numbers test them.
+        is_tested = arranges(s, call);
+    }
+    let mut left: Vec<usize> = Vec::new();
+    for item in &*s {
+        left.push(read(item));
+    }
+    (!is_tested || answer == call.answer) && left == call.left
+}
+
 // ---- All of them
 
 fn replay(data: &[u8]) -> (usize, usize) {
     let mut s: IndexMap<usize, usize> = IndexMap::new();
     let mut crowded: IndexMap<usize, usize, Crowded> = IndexMap::with_hasher(Crowded);
     let mut named: Named = IndexMap::new();
+    let mut set: IndexSet<usize> = IndexSet::new();
+    let mut crowded_set: IndexSet<usize, Crowded> = IndexSet::with_hasher(Crowded);
+    let mut named_set: IndexSet<String> = IndexSet::new();
     let (mut passed, mut failed) = (0, 0);
     let mut start = 0;
     let mut i = 0;
@@ -384,9 +645,15 @@ fn replay(data: &[u8]) -> (usize, usize) {
         if data[i] == b'\n' {
             let line = &data[start..i];
             let call = call_of(line);
-            let one = passes(&mut s, &call);
-            let two = passes(&mut crowded, &call);
-            let three = passes_named(&mut named, &call);
+            let (one, two, three) = if call.name.starts_with(b"set_") {
+                (
+                    passes_set(&mut set, &call),
+                    passes_set(&mut crowded_set, &call),
+                    passes_named_set(&mut named_set, &call),
+                )
+            } else {
+                (passes(&mut s, &call), passes(&mut crowded, &call), passes_named(&mut named, &call))
+            };
             if one && two && three {
                 passed += 1;
             } else {
@@ -433,6 +700,22 @@ fn counts() {
     s.insert(one.clone(), 2);
     assert!(Rc::strong_count(&one) == 2);
     s.clear();
+    assert!(Rc::strong_count(&one) == 1);
+
+    let mut s: IndexMap<usize, Rc<u32>> = IndexMap::new();
+    for i in 0..8 {
+        s.entry(i % 4).or_insert(one.clone());
+    }
+    assert!(Rc::strong_count(&one) == 5);
+    s.retain(|key: &usize, _: &mut Rc<u32>| *key != 2);
+    assert!(Rc::strong_count(&one) == 4);
+    s.shift_insert(0, 3, one.clone());
+    s.move_index(0, 2);
+    s.swap_indices(1, 0);
+    s.reverse();
+    s.sort_keys();
+    assert!(Rc::strong_count(&one) == 4);
+    drop(s);
     assert!(Rc::strong_count(&one) == 1);
 }
 

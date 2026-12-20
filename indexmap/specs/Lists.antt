@@ -19,6 +19,10 @@ mod _ {A : Type 0} where
   is_some none = false
   is_some (some _) = true
 
+  abbrev pub is_none : Option A → Bool
+  is_none none = true
+  is_none (some _) = false
+
   -- The index of the first element that passes the test.
   abbrev pub place : (test : A → Bool) → List A → Option ℕ
   place _ [] = none

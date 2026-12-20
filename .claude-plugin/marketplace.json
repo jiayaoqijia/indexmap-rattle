@@ -4,12 +4,12 @@
     "name": "jiayaoqijia",
     "url": "https://github.com/jiayaoqijia"
   },
-  "description": "Use indexmap-rattle, a proved `IndexMap<K, V>` for Rattle, a hash map that keeps its pairs in the order of insertion and gives each an index.",
+  "description": "Use indexmap-rattle, a proved `IndexMap<K, V>` and `IndexSet<T>` for Rattle, a hash map and a hash set that keep the order of insertion and give each key an index.",
   "plugins": [
     {
       "name": "indexmap-rattle",
       "source": "./",
-      "description": "Use indexmap-rattle, a proved `IndexMap<K, V>` for Rattle, a hash map that keeps its pairs in the order of insertion and gives each an index."
+      "description": "Use indexmap-rattle, a proved `IndexMap<K, V>` and `IndexSet<T>` for Rattle, a hash map and a hash set that keep the order of insertion and give each key an index."
     }
   ]
 }

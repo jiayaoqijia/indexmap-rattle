@@ -1,6 +1,7 @@
 -- Copyright 2026 The indexmap-rattle Authors
 -- SPDX-License-Identifier: GPL-3.0-only
 
+pub mod Items
 pub mod Lemmas
 pub mod Lists
 pub mod Pairs
@@ -8,6 +9,7 @@ pub mod Entries
 pub mod Table
 
 pub from Lists use *
+pub from Items use *
 pub from Pairs use *
 pub from Entries use *
 pub use Rattle.indexmap.specs.Table as table

@@ -1,0 +1,81 @@
+// Copyright 2026 The indexmap-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A key together with its map, for a value that should be there afterwards.
+
+use crate::{IndexMap, SteadyHasher};
+use std::hash::{FoldState, Hash};
+use std::marker::Model;
+
+/// A key, and the map that may have it. `IndexMap::entry` makes it.
+#[keyed_by(Hash, SteadyHasher)]
+#[derive(Drop)]
+pub struct Entry<'a, K: Hash, V, S: SteadyHasher = FoldState> {
+    map: &'a mut IndexMap<K, V, S>,
+    key: K,
+}
+
+impl<'a, K: Hash, V, S: SteadyHasher> Model for Entry<'a, K, V, S> {
+    ghost Value = { specs.EntryOf K V };
+    ghost Entry = { λ map key. record { map = map; key = key } };
+}
+
+impl<K: Hash, V, S: SteadyHasher> IndexMap<K, V, S> {
+    /// Nothing happens to the map until a method of the entry adds a value.
+    #[inline]
+    pub fn entry(&mut self, key: K) -> Entry<'_, K, V, S>
+        ensures { result ≡ record { map = self; key = key } }
+    {
+        Entry { map: self, key }
+    }
+}
+
+impl<'a, K: Hash + Drop, V, S: SteadyHasher> Entry<'a, K, V, S> {
+    /// The value of the key. If there is none, this one goes to the end of the map.
+    #[inline]
+    pub fn or_insert(self, default: V) -> &'a mut V
+    where
+        V: Drop,
+        ensures { specs.Enters K-PartialEq.eq self.key (λ it. it ≡ default) self.map.old self.map.new result }
+    {
+        let Entry { map, key } = self;
+        map.value_or(key, move || default)
+    }
+
+    /// As `or_insert`, and the closure makes the value, if there is none.
+    #[inline]
+    pub fn or_insert_with<F: FnOnce() -> V + Unconditional + Drop>(self, call: F) -> &'a mut V
+        ensures { specs.Enters K-PartialEq.eq self.key (F-FnOnce.post call tt) self.map.old self.map.new result }
+    {
+        let Entry { map, key } = self;
+        map.value_or(key, call)
+    }
+
+    #[inline]
+    pub fn or_default(self) -> &'a mut V
+    where
+        V: Default,
+        ensures { specs.Enters K-PartialEq.eq self.key V-Default.is_default self.map.old self.map.new result }
+    {
+        let Entry { map, key } = self;
+        map.value_or(key, || V::default())
+    }
+
+    #[inline]
+    pub fn key(&self) -> &K
+        ensures { result.now ≡ self.now.key }
+    {
+        &self.key
+    }
+
+    /// The index of the key, which a new one gets too.
+    #[inline]
+    pub fn index(&self) -> usize
+        ensures { result ≡ specs.inserted_at K-PartialEq.eq self.now.key self.now.map.old }
+    {
+        match self.map.get_index_of(&self.key) {
+            Some(index) => index,
+            None => self.map.len(),
+        }
+    }
+}

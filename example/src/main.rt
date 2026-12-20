@@ -6,7 +6,7 @@
 ghost { from native.List use get_elem? };
 ghost { from Rattle.indexmap.specs use keys };
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 /// The number of this key. A new one gets the next number.
 #[total]
@@ -42,6 +42,25 @@ fn main() {
     assert!(other.keys().next() == Some(&"d"));
     assert!(other.shift_remove("d") == Some(4));
     assert!(other.keys().next() == Some(&"b"));
+
+    // How often each word comes.
+    let mut counts = IndexMap::new();
+    for word in ["to", "be", "or", "not", "to", "be"] {
+        let count: &mut u32 = counts.entry(word).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+    assert!(counts.get_index(1) == Some((&"be", &2)));
+    counts.sort_keys();
+    assert!(counts.first() == Some((&"be", &2)));
+    counts.retain(|_, count| *count > 1);
+    assert!(counts.len() == 2);
+
+    let mut seen = IndexSet::from([30, 10, 30, 20]);
+    assert!(seen.len() == 3);
+    assert!(!seen.insert(10));
+    assert!(seen.get_index_of(&20) == Some(2));
+    seen.move_index(2, 0);
+    assert!(seen.first() == Some(&20));
 
     let mut numbers = IndexMap::new();
     assert!(number_of(&mut numbers, 700) == 0);

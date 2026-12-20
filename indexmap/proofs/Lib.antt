@@ -7,13 +7,17 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Building
 pub mod Closing
 pub mod Counting
+pub mod Entering
 pub mod Entries
 pub mod Exchanging
 pub mod Lists
+pub mod Mapped
 pub mod Maps
+pub mod Orders
 pub mod Pairs
 pub mod Probing
 pub mod Searches
+pub mod Sets
 pub mod Slots
 pub mod Tables
 pub mod Walks

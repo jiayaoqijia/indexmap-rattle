@@ -463,6 +463,98 @@ impl<K: Hash, V, S: SteadyHasher> IndexMap<K, V, S> {
     {
         self.entries.clear();
     }
+
+    // ---- An entry
+
+    /// The value of a key. If there is none, the closure makes one, and the new pair goes to the end.
+    #[inline]
+    pub(crate) fn value_or<F: FnOnce() -> V + Unconditional + Drop>(&mut self, key: K, make: F) -> &mut V
+    where
+        K: Drop,
+        ensures { specs.Enters K-PartialEq.eq key (F-FnOnce.post make tt) self.old self.new result }
+    {
+        let hash = hash_with(&self.hasher, &key);
+        let item = match self.entries.index_of(&key, hash) {
+            Some(item) => item,
+            None => self.entries.push(key, make(), hash),
+        };
+        self.entries.pair_mut(item).1
+    }
+
+    // ---- Another order
+
+    /// Two pairs change places. Panics if there is no pair with one of these indices.
+    pub fn swap_indices(&mut self, a: usize, b: usize)
+        panics_only_if { length self.old ≤ a ⊎ length self.old ≤ b }
+        ensures { self.new ≡ specs.exchanged a b self.old }
+    {
+        let len = self.entries.list().len();
+        if len <= a || len <= b {
+            panic!("IndexMap: index out of bounds");
+        }
+        self.entries.exchange(a, b);
+    }
+
+    /// The pair `from` gets the index `to`, and those between move by 1. Panics if there is no pair with one of these
+    /// indices. Its time grows with the number of all pairs.
+    pub fn move_index(&mut self, from: usize, to: usize)
+        panics_only_if { length self.old ≤ from ⊎ length self.old ≤ to }
+        ensures { self.new ≡ specs.moved from to self.old }
+    {
+        let len = self.entries.list().len();
+        if len <= from || len <= to {
+            panic!("IndexMap: index out of bounds");
+        }
+        self.entries.relocate(from, to);
+    }
+
+    /// As `insert`, and the pair gets this index. Panics if it's more than the number of pairs, or just as many and the
+    /// key is known. Its time grows with the number of all pairs.
+    pub fn shift_insert(&mut self, index: usize, key: K, value: V) -> Option<V>
+    where
+        K: Drop,
+        V: Drop,
+        panics_only_if {
+            elim (specs.place (K-PartialEq.eq key) (specs.keys self.old)) [
+              | Some _ ↦ length self.old ≤ index
+              | None ↦ length self.old < index
+            ]
+            ⊎ bounds-panic
+        }
+        ensures { result ≡ specs.value_of (specs.find (K-PartialEq.eq key) self.old) }
+        ensures after { self.new ≡ specs.shift_inserted K-PartialEq.eq index key value self.old }
+    {
+        let (from, old) = self.insert_full(key, value);
+        self.move_index(from, index);
+        old
+    }
+
+    /// Asks the closure about each pair in turn, and keeps it if the answer is `true`. The closure may change its value.
+    pub fn retain<F: FnMut(&K, &mut V) -> bool + Unconditional + Drop>(&mut self, keep: F)
+    where
+        K: Drop,
+        V: Drop,
+        ensures { specs.Retains F-FnMut.post keep self.old self.new }
+    {
+        self.entries.retain(keep);
+    }
+
+    /// The last pair becomes the first one.
+    pub fn reverse(&mut self)
+        ensures { self.new ≡ specs.reverse self.old }
+    {
+        self.entries.reverse();
+    }
+
+    /// Sorts the pairs by their keys.
+    pub fn sort_keys(&mut self)
+    where
+        K: Ord,
+        ensures permutes { specs.sort.Permutes self }
+        ensures sorts { specs.sort.Sorts (λ one other. K-Ord.cmp one.0 other.0) self }
+    {
+        self.entries.sort_keys();
+    }
 }
 
 /// The index of a key, and the slot that has its number.

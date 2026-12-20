@@ -1,0 +1,304 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What another order of the entries does to the pairs, and that the keys still differ.
+
+mod Orders {𝓁} where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Cmp use equals_itself
+from Rattle.core.specs.Lemmas.Unsafe.Elements use 
+    at_bound, at_end, at_reverse, at_set_other, at_set_same, has_some, same_or_not
+from Rattle.core.specs.Sequences.Sort use IsStable, Sorts
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, IsTotalOrder, Ordering
+from Rattle.indexmap.crate.proofs.Lists use at_map_back, same_some, without_after, without_before
+from Rattle.indexmap.crate.proofs.Mapped use exchanged_is, map_exchanged, map_moved, moved_is
+from Rattle.indexmap.crate.proofs.Pairs use Comes
+from Rattle.indexmap.specs use
+    Retains, RetainsEntries, exchanged, inserted, inserted_at, shift_inserted, keys, moved, pair_of, pairs_of, place,
+    with_item, with_value, without
+from Rattle.indexmap.specs.Lemmas use keys_stay, placed
+from Rattle.indexmap.types use entries-Entry
+from RattleOwnership.References use MutValue, RefValue
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, length-append, length-map, length-reverse, length-set, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, map-append, reverse, reverse_aux, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- An item at an index
+
+mod _ {A : Type 0} where
+  pub at_item : (i : ℕ) (item : A) (list : List A) → i ≤ length list → get_elem? (with_item i item list) i ≡ some item
+  at_item zero _ _ _ = refl
+  at_item (suc _) _ [] inside = absurd (omega only inside)
+  at_item (suc i) item (_ ∷ rest) inside = at_item i item rest (omega only inside)
+
+  pub before_item : (i : ℕ) (item : A) (list : List A) (j : ℕ) → j < i → i ≤ length list
+      → get_elem? (with_item i item list) j ≡ get_elem? list j
+  before_item zero _ _ _ below _ = absurd (omega only below)
+  before_item (suc _) _ [] _ _ inside = absurd (omega only inside)
+  before_item (suc _) _ (_ ∷ _) zero _ _ = refl
+  before_item (suc i) item (_ ∷ rest) (suc j) below inside =
+      before_item i item rest j (omega only below) (omega only inside)
+
+  pub after_item : (i : ℕ) (item : A) (list : List A) (j : ℕ) → i ≤ j → i ≤ length list
+      → get_elem? (with_item i item list) (suc j) ≡ get_elem? list j
+  after_item zero _ _ _ _ _ = refl
+  after_item (suc _) _ [] _ _ inside = absurd (omega only inside)
+  after_item (suc _) _ (_ ∷ _) zero below _ = absurd (omega only below)
+  after_item (suc i) item (_ ∷ rest) (suc j) below inside =
+      after_item i item rest j (omega only below) (omega only inside)
+
+  pub length_without : (i : ℕ) (list : List A) → i < length list → suc (length (without i list)) ≡ length list
+  length_without _ [] below = absurd (omega only below)
+  length_without zero (_ ∷ _) _ = refl
+  length_without (suc i) (_ ∷ rest) below = ap suc (length_without i rest (omega only below))
+
+mod _ {K V : Type 0} (list : List (entries-Entry K V)) where
+  -- ---- The pairs
+
+  pub pairs_exchanged : (one other : ℕ) (first second : entries-Entry K V) → get_elem? list one ≡ some first
+      → get_elem? list other ≡ some second
+      → pairs_of (set (set list one second) other first) ≡ exchanged one other (pairs_of list)
+  pairs_exchanged one other first second one_is other_is =
+      ap pairs_of (sym (exchanged_is list one other first second one_is other_is))
+      ∙ map_exchanged pair_of one other list
+
+  pub pairs_moved : (from to : ℕ) (entry : entries-Entry K V) → get_elem? list from ≡ some entry
+      → pairs_of (with_item to entry (without from list)) ≡ moved from to (pairs_of list)
+  pairs_moved from to entry is = ap pairs_of (sym (moved_is list from to entry is)) ∙ map_moved pair_of from to list
+
+  -- ---- Each entry comes from another index
+
+  pub exchange_comes : (one other : ℕ) (first second : entries-Entry K V) → get_elem? list one ≡ some first
+      → get_elem? list other ≡ some second
+      → Comes list (set (set list one second) other first)
+  exchange_comes one other first second one_is other_is = record {
+    from = λ i. cond (eqb i other) one (cond (eqb i one) other i);
+    there = λ i entry there.
+        elim (same_or_not i other) [
+          | inl same ↦
+              let is : first ≡ entry =
+                same_some
+                  (sym
+                    (at_set_same (set list one second) other first
+                      (omega only (at_bound list other other_is, length-set list one second)))
+                  ∙ ap (get_elem? (set (set list one second) other first)) (sym same) ∙ there) in
+              (first, ap (get_elem? list) (grind only (same)) ∙ one_is, ap (λ it. it.key) is, ap (λ it. it.hash) is)
+          | inr not_other ↦
+              let before : get_elem? (set list one second) i ≡ some entry =
+                sym (at_set_other (set list one second) other i first not_other) ∙ there in
+              elim (same_or_not i one) [
+                | inl same ↦
+                    let is : second ≡ entry =
+                      same_some
+                        (sym (at_set_same list one second (at_bound list one one_is))
+                        ∙ ap (get_elem? (set list one second)) (sym same) ∙ before) in
+                    (second, ap (get_elem? list) (grind only (same, not_other)) ∙ other_is, ap (λ it. it.key) is,
+                      ap (λ it. it.hash) is)
+                | inr not_one ↦
+                    (entry,
+                      ap (get_elem? list) (grind only (not_one, not_other))
+                      ∙ sym (at_set_other list one i second not_one) ∙ before,
+                      refl, refl)
+              ]
+        ];
+    once = λ i j _ _ same. grind only (same);
+  }
+
+  pub move_comes : (from to : ℕ) (entry : entries-Entry K V) → get_elem? list from ≡ some entry → to < length list
+      → Comes list (with_item to entry (without from list))
+  move_comes from to entry is below = record {
+    from = source;
+    there = λ i other there.
+        let cases : (i < to) ⊎ (i ≡ to) ⊎ ((later : ℕ) × (i ≡ suc later) × (to ≤ later)) = which i in
+        elim cases [
+          | inl before ↦
+              (other,
+                ap (get_elem? list) (grind only (before)) ∙ sym (kept i)
+                ∙ sym (before_item to entry (without from list) i before inside) ∙ there,
+                refl, refl)
+          | inr (inl same) ↦
+              let found : entry ≡ other =
+                same_some
+                  (sym (at_item to entry (without from list) inside)
+                  ∙ ap (get_elem? (with_item to entry (without from list))) (sym same) ∙ there) in
+              (entry, ap (get_elem? list) (grind only (same)) ∙ is, ap (λ it. it.key) found, ap (λ it. it.hash) found)
+          | inr (inr (later, next, past)) ↦
+              (other,
+                ap (get_elem? list) (grind only (next, past)) ∙ sym (kept later)
+                ∙ sym (after_item to entry (without from list) later past inside)
+                ∙ ap (get_elem? (with_item to entry (without from list))) (sym next) ∙ there,
+                refl, refl)
+        ];
+    once = λ i j _ _ same. grind only (same);
+  }
+    where
+      source : ℕ → ℕ
+      source i = cond (ltb i to) (cond (ltb i from) i (suc i)) (cond (eqb i to) from (cond (ltb (i - 1) from) (i - 1) i))
+      inside : to ≤ length (without from list)
+      inside = omega only (below, length_without from list (at_bound list from is))
+      kept : (j : ℕ) → get_elem? (without from list) j ≡ get_elem? list (cond (ltb j from) j (suc j))
+      kept j =
+          let cases : (j < from) ⊎ (from ≤ j) = omega in
+          elim cases [
+            | inl before ↦ without_before list from j before ∙ ap (get_elem? list) (grind only (before))
+            | inr past ↦ without_after list from j past ∙ ap (get_elem? list) (grind only (past))
+          ]
+      which : (i : ℕ) → (i < to) ⊎ (i ≡ to) ⊎ ((later : ℕ) × (i ≡ suc later) × (to ≤ later))
+      which i =
+          let cases : (i < to) ⊎ (i ≡ to) ⊎ (to < i) = omega in
+          elim cases [
+            | inl before ↦ inl before
+            | inr (inl same) ↦ inr (inl same)
+            | inr (inr past) ↦ inr (inr (i - 1, omega only past, omega only past))
+          ]
+
+  pub reverse_comes : Comes list (reverse list)
+  reverse_comes = record {
+    from = λ i. length list - 1 - i;
+    there = λ i entry there.
+        let below = at_bound (reverse list) i there in
+        (entry,
+          sym (at_reverse list i (length list - 1 - i) (omega only (below, length-reverse list))) ∙ there, refl, refl);
+    once = λ i j one other same. omega only (one, other, same, length-reverse list);
+  }
+
+  pub sort_comes : (cmp : K → K → Ordering) → IsTotalOrder cmp → (new : List (entries-Entry K V))
+      → Sorts (λ one other. cmp one.key other.key) (record { old = list; new = new })
+      → Comes list new
+  sort_comes cmp total new (_, (source, from_there, stable)) = record {
+    from = source;
+    there = λ i entry there. (entry, from_there i entry there, refl, refl);
+    once = λ i j one other same.
+        let first = present i one in
+        let second = present j other in
+        let equal : first.0 ≡ second.0 =
+          same_some
+            (sym (from_there i first.0 first.1) ∙ ap (get_elem? list) same ∙ from_there j second.0 second.1) in
+        let tie : cmp first.0.key second.0.key ≡ Equal =
+          ap (λ it. cmp it.key second.0.key) equal ∙ equals_itself total second.0.key in
+        let tie_too : cmp second.0.key first.0.key ≡ Equal =
+          ap (λ it. cmp second.0.key it.key) equal ∙ equals_itself total second.0.key in
+        let cases : (i < j) ⊎ (i ≡ j) ⊎ (j < i) = omega in
+        elim cases [
+          | inl before ↦
+              absurd (omega only (stable i j first.0 second.0 before first.1 second.1 tie, same))
+          | inr (inl is) ↦ is
+          | inr (inr after) ↦
+              absurd (omega only (stable j i second.0 first.0 after second.1 first.1 tie_too, same))
+        ];
+  }
+    where
+      present : (i : ℕ) → i < length new → (entry : entries-Entry K V) × (get_elem? new i ≡ some entry)
+      present i below = has_some new i below
+
+-- ---- Only some entries stay
+
+-- One more entry, which may stay.
+joined : {K V : Type 0} (entry : entries-Entry K V) (value : V) (rest later : List (entries-Entry K V))
+    → Comes rest later
+    → (is_kept : Bool)
+    → Comes (entry ∷ rest) (cond is_kept (record entry { value = value } ∷ later) later)
+joined {K} {V} entry value rest later before true =
+    record { from = source; there = stays; once = single; }
+  where
+    source : ℕ → ℕ
+    source zero = 0
+    source (suc i) = suc (before.from i)
+    stays : (i : ℕ) (other : entries-Entry K V)
+        → get_elem? (record entry { value = value } ∷ later) i ≡ some other
+        → (was : entries-Entry K V) × (get_elem? (entry ∷ rest) (source i) ≡ some was) × (was.key ≡ other.key)
+          × (was.hash ≡ other.hash)
+    stays zero other there = let is = same_some there in (entry, refl, ap (λ it. it.key) is, ap (λ it. it.hash) is)
+    stays (suc i) other there = before.there i other there
+    single : (i j : ℕ) → i < suc (length later) → j < suc (length later) → source i ≡ source j → i ≡ j
+    single zero zero _ _ _ = refl
+    single zero (suc _) _ _ same = absurd (omega only same)
+    single (suc _) zero _ _ same = absurd (omega only same)
+    single (suc i) (suc j) one other same =
+        ap suc (before.once i j (omega only one) (omega only other) (omega only same))
+joined _ _ _ _ before false = record {
+  from = λ i. suc (before.from i);
+  there = λ i other there. before.there i other there;
+  once = λ i j one other same. before.once i j one other (omega only same);
+}
+
+mod _ {K V State : Type 0} (gives : State → RefValue K × MutValue V → Bool → State → Type 𝓁) where
+  pub retain_comes : (state : State) (old new : List (entries-Entry K V)) → RetainsEntries gives state old new
+      → Comes old new
+  retain_comes _ [] new gone = subst (Comes []) (sym gone.lower) nothing
+    where
+      nothing : Comes {K = K} {V = V} [] []
+      nothing = record {
+        from = λ i. i;
+        there = λ _ _ there. absurd (cc only (there));
+        once = λ _ _ _ _ same. same;
+      }
+  retain_comes _ (entry ∷ rest) new (value, is_kept, next, later, _, others, is) =
+      subst (Comes (entry ∷ rest)) (sym is)
+        (joined entry value rest later (retain_comes next rest later others) is_kept)
+
+  pub retain_pairs : (state : State) (old new : List (entries-Entry K V)) → RetainsEntries gives state old new
+      → Retains gives state (pairs_of old) (pairs_of new)
+  retain_pairs _ [] _ gone = record { lower = ap pairs_of gone.lower }
+  retain_pairs _ (entry ∷ rest) new (value, is_kept, next, later, gave, others, is) =
+      (value, is_kept, next, pairs_of later, gave, retain_pairs next rest later others,
+        ap pairs_of is ∙ either_way is_kept)
+    where
+      either_way : (is_kept : Bool)
+          → pairs_of (cond is_kept (record entry { value = value } ∷ later) later)
+            ≡ cond is_kept ((entry.key, value) ∷ pairs_of later) (pairs_of later)
+      either_way true = refl
+      either_way false = refl
+
+-- ---- A pair comes to an index
+
+mod _ {K V : Type 0} (eq : K → K → Bool) (key : K) (value : V) (pairs : List (K × V)) (to : ℕ) where
+  without_end : (list : List (K × V)) (pair : K × V) → without (length list) (list ++ [ pair ]) ≡ list
+  without_end [] _ = refl
+  without_end (first ∷ rest) pair = ap (λ it. first ∷ it) (without_end rest pair)
+
+  pub there_is : moved (inserted_at eq key pairs) to (inserted eq key value pairs) ≡ shift_inserted eq to key value pairs
+  there_is = go (place (eq key) (keys pairs))
+    where
+      go : (found : Option ℕ)
+          → moved (elim found [ some i ↦ i | none ↦ length pairs ]) to
+            (elim found [ some i ↦ with_value i value pairs | none ↦ pairs ++ [ (key, value) ] ])
+            ≡ elim found [ some i ↦ moved i to (with_value i value pairs) | none ↦ with_item to (key, value) pairs ]
+      go (some _) = refl
+      go none =
+          moved_is (pairs ++ [ (key, value) ]) (length pairs) to (key, value) (at_end pairs (key, value))
+          ∙ ap (with_item to (key, value)) (without_end pairs (key, value))
+
+  abbrev Misses : Option ℕ → Type 0
+  Misses found = elim found [ some _ ↦ length pairs ≤ to | none ↦ length pairs < to ]
+
+  pub there_misses : (length (inserted eq key value pairs) ≤ inserted_at eq key pairs)
+      ⊎ (length (inserted eq key value pairs) ≤ to)
+      → Misses (place (eq key) (keys pairs))
+  there_misses = go (place (eq key) (keys pairs)) refl
+    where
+      go : (found : Option ℕ) → place (eq key) (keys pairs) ≡ found
+          → (length (elim found [ some i ↦ with_value i value pairs | none ↦ pairs ++ [ (key, value) ] ])
+            ≤ elim found [ some i ↦ i | none ↦ length pairs ])
+            ⊎ (length (elim found [ some i ↦ with_value i value pairs | none ↦ pairs ++ [ (key, value) ] ]) ≤ to)
+          → Misses found
+      go (some i) is which =
+          let here = placed (eq key) (keys pairs) i is in
+          let below = at_bound (keys pairs) i here.1 in
+          let same : length (with_value i value pairs) ≡ length pairs =
+            sym (length-map (with_value i value pairs) (λ pair. pair.0)) ∙ ap length (keys_stay i value pairs)
+            ∙ length-map pairs (λ pair. pair.0) in
+          elim which [
+            | inl past ↦ absurd (omega only (past, same, below, length-map pairs (λ pair. pair.0)))
+            | inr past ↦ omega only (past, same)
+          ]
+      go none _ which =
+          elim which [
+            | inl past ↦ absurd (omega only (past, length-append pairs [ (key, value) ]))
+            | inr past ↦ omega only (past, length-append pairs [ (key, value) ])
+          ]

@@ -1,13 +1,13 @@
 ---
 name: indexmap-rattle
-description: "Use indexmap-rattle, a proved `IndexMap<K, V>` for Rattle, a hash map that keeps its pairs in the order of insertion and gives each an index. Use when Rattle code (.rt files) needs a map with a predictable order, numbers for keys (interning), or look-ups by both key and index, when porting Rust code that uses the `indexmap` crate, or when a proof has to say what such a map holds."
+description: "Use indexmap-rattle, a proved `IndexMap<K, V>` and `IndexSet<T>` for Rattle, a hash map and a hash set that keep the order of insertion and give each key an index. Use when Rattle code (.rt files) needs a map or a set with a predictable order, numbers for keys (interning), or look-ups by both key and index, when porting Rust code that uses the `indexmap` crate, or when a proof has to say what such a map holds."
 license: GPL-3.0-only
 ---
 
 # indexmap-rattle
 
 An `IndexMap` is a hash map that keeps its pairs in the order in which their keys came in, and each pair has an index.
-Here its contracts are proved, so your own proofs can build on them.
+An `IndexSet` does the same for single items. Here its contracts are proved, so your own proofs can build on them.
 
 ## Set up
 
@@ -42,16 +42,23 @@ let (index, old) = stock.insert_full("fig", 2); // its index too
 if let Some(count) = stock.get("pear") { }
 let index = stock.get_index_of("fig");          // Some(1)
 let pair = stock.get_index(0);                  // Some((&"pear", &3))
+*stock.entry("plum").or_insert(0) = 7;          // the value of a key, which is added if it's new
 let gone = stock.swap_remove("pear");           // fast, and the last pair takes its place
 let gone = stock.shift_remove("fig");           // slow, and the later pairs move down
 for (name, count) in &stock { }                 // in order
 ```
 
 There are also `get_mut`, `get_full`, `get_full_mut`, `get_key_value`, `get_index_mut`, `contains_key`, `first`, `last`,
-`map[&key]`, `swap_remove` and `shift_remove` as `_entry`, `_full` and `_index`, `pop`, `truncate`, `clear`, `reserve`,
-`len`, `is_empty`, `iter`, `keys`, `values`, `into_iter`, `from`, `collect` and `extend`. Missing are `IndexSet`,
-`entry`, `retain`, sorting, `swap_indices`, `move_index`, `iter_mut`, `Clone`, `Debug` and `==`. Instead of
-`entry(key).or_insert(v)`, call `contains_key`, then `insert` if it's missing, and then `get_mut`.
+`map[&key]`, `swap_remove` and `shift_remove` as `_entry`, `_full` and `_index`, `pop`, `truncate`, `clear`, `retain`,
+`reserve`, `swap_indices`, `move_index`, `shift_insert`, `reverse`, `sort_keys`, `len`, `is_empty`, `iter`, `keys`,
+`values`, `into_iter`, `from`, `collect` and `extend`. An entry has `or_insert`, `or_insert_with`, `or_default`, `key`
+and `index`.
+
+An `IndexSet<T>` has the same functions for single items, with `contains` for `contains_key`, `sort` for `sort_keys`,
+and `swap_take` and `shift_take`, which give the item back.
+
+Missing are `iter_mut`, `and_modify`, a `match` on an entry, the other sorts, `union` and the like, `Clone`, `Debug` and
+`==`.
 
 - **Keys** need an `Eq` and a `Hash` with laws. A derive gives them in a `.rt` file. In a `.rs` file, first write
   `use std::lang::rust::native::{Eq, Hash, PartialEq};`, for your own key type and for a function that is generic over
@@ -66,7 +73,7 @@ There are also `get_mut`, `get_full`, `get_full_mut`, `get_key_value`, `get_inde
 ## Prove with it
 
 A contract sees an `IndexMap<K, V>` as the `List (K × V)` of its pairs, in order. The words for what happens to it are
-in `Rattle.indexmap.specs`:
+in `Rattle.indexmap.specs`. An `IndexSet<T>` is the `List T` of its items, and has the words in the second table.
 
 | Word | Meaning |
 |:--|:--|
@@ -77,7 +84,20 @@ in `Rattle.indexmap.specs`:
 | `inserted_all eq more pairs` | The map after inserting the pairs `more`, one after another |
 | `swapped_out i pairs`, `without i pairs` | The map after `swap_remove` and `shift_remove` of the pair `i`. `change` does nothing if there is none. |
 | `with_value i value pairs` | The pair `i` has another value |
+| `exchanged a b`, `moved from to`, `reverse` | Two pairs change places, one goes to another index, or all turn around |
+| `shift_inserted eq to key value pairs` | The map after `shift_insert` |
+| `Retains gives state before after` | What `retain` did, pair by pair. `gives` is what the closure's contract says of its state, what it sees, its answer and its next state. |
+| `Enters eq key made before after lent` | What `or_insert` and the like did. `lent.old` is the value that they lend, `lent.new` the one that is there when you are done, and `made` what holds of a new value. |
 | `Apart eq keys` | No two keys are equal. Call `map.laws()`, which does nothing, to learn this. |
+
+| Word for a set | Meaning |
+|:--|:--|
+| `added eq item items`, `added_at eq item items` | The set after `insert`, and the item's index in it |
+| `added_all eq more items` | The set after inserting the items `more`, one after another |
+| `found test items` | The item that passes the test, as an `Option`. Its index is `place test items`. |
+| `shift_added eq to item items`, `RetainsItems` | The same for `shift_insert` and `retain` |
+
+`swapped_out`, `without`, `change`, `exchanged`, `moved` and `Apart` are the same words for both.
 
 The test of a look-up is `against Q-PartialEq.eq K-Borrow.borrowed key`. After `map.get(&n)`, the fact is
 `known.get.ensures.value` (the result is the value that `find` gives). After `map.insert(n, value)`, the facts are
@@ -92,6 +112,8 @@ index, and `Each P pairs` that `P` holds of every pair:
 | `find_inserted`, `find_other` | After `insert`, the key has the new value, and a search for another key finds what it found before |
 | `keeps_inserted`, `keeps_inserted_all`, `key_stays` | `insert`, `extend` and `from` keep `KeepsKeys`, and what that means for one index |
 | `each_value P test pairs each value is` | A value that a look-up gives has a key that passes the test, and `P` holds of the two |
+| `keeps_entered` | `or_insert` and the like keep `KeepsKeys` |
+| `keeps_added`, `item_stays`, `stored_there` | The same for a set: `insert` keeps `KeepsItems`, what that means for one index, and that the index `added_at …` has the item |
 | `each_inserted`, `each_without`, `each_swapped_out`, `each_take` | The map keeps `Each P`, if `P` holds of what comes in |
 
 So this function, which gives numbers to keys, is proved to give each key one number, and never to change it:

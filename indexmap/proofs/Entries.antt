@@ -9,21 +9,25 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 use Rattle.indexmap.crate.needs {𝓁} as needs
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, has_some
 use Rattle.alloc.specs.Vec as vec
+from Rattle.indexmap.crate.closures use entries-impl-Entries-K-V-retain-closure-1-FnMut-members
 from Rattle.indexmap.crate.proofs.Closing use
     closing, closing_after, closing_ends, closing_gap, closing_goes_on, closing_moved, closing_starts, gone_is, hash_at, hash_in, no_hash,
     pop_hashes, push_hashes, set_hashes, swap_hashes
 from Rattle.indexmap.crate.proofs.Counting use entries_fit
 from Rattle.indexmap.crate.proofs.Exchanging use
     Renames, exchange_files, first_filed, one_after, other_after, rest_after, second_filed
-from Rattle.indexmap.crate.proofs.Lists use at_map, first_at, first_past, length_with_item, placed, set_back, swapped_is
+from Rattle.indexmap.crate.proofs.Lists use at_map, either, first_at, first_past, length_with_item, placed, set_back, swapped_is
 from Rattle.indexmap.crate.proofs.Slots use code_is_filled, code_low, files_same, same_some, some_power, without_it
 from Rattle.indexmap.crate.proofs.Tables {𝓁} use written
 from Rattle.indexmap.crate.proofs.Walks use empties_most, empty_low
+from Rattle.alloc.specs.Retaining {𝓁} use RetainsChanged
 from Rattle.core.specs.Sequences.Sort use Sorts
-from Rattle.indexmap.specs use IsSlotOf, entry_place, hashes_of, last, pair_of, swapped_out, with_item, without
+from Rattle.indexmap.specs use
+    IsSlotOf, RetainsEntries, entry_place, hashes_of, last, pair_of, swapped_out, with_item, without
 from Rattle.indexmap.specs.Table use Files, Hashes, Holds, IsPower, IsRing, IsVacant, code, empties, empty, with_at
 from Rattle.indexmap.types use Found, Free, entries-Entry, entries-Probe
 from RattleLanguage.Target use address_space
+from RattleOwnership.References use MutValue, RefValue
 from native.Bool use eqb
 from native.List use drop, get_elem?, get_or, get_elem?-eq-get_or, length, length-append, length-reverse, length-take, set, take, Perm-length-eq, take-take, take_of_length-le
 from native.Nat use pow-le-pow_right
@@ -800,3 +804,111 @@ entries-impl-Entries-K-V-sort_keys-returns-clause-unnamed-2 g known =
           λ it arguments result after reaches gives.
             let is = gives.lower.self-returns ∙ gives.lower.cmp.ensures in
             (λ less. sym is ∙ less, λ less. is ∙ less)))
+
+pub entries-impl-Entries-K-V-retain-file_again-requires :
+    needs.entries-impl-Entries-K-V-retain-file_again-requires-goal
+entries-impl-Entries-K-V-retain-file_again-requires g known =
+    let self = known.args.self.old in
+    omega only
+      (few self.list self.table.slots (address_space known.target) known.ranges.self-table-invariant.ring
+        known.ranges.self-table-slots-facts.0 known.wide_words.address_space known.ranges.self-invariant.filed,
+        ap length known.deref.ensures.value, known.retain_mut.ensures.shorter)
+
+mod _ {K V State Held : Type 0} (holds : Held → State)
+    {gives : Held → MutValue (entries-Entry K V) → Bool → Held → Type 𝓁}
+    {asks : State → RefValue K × MutValue V → Bool → State → Type 𝓁} where
+  -- The closure that gets a whole entry asks the caller's closure, and changes only the value.
+  abbrev Asks : Type 𝓁
+  Asks =
+      (held next : Held) (entry : MutValue (entries-Entry K V)) (is_kept : Bool) → gives held entry is_kept next
+      → (value : V) × (entry.new ≡ record entry.old { value = value })
+        × asks (holds held) (record { now = entry.old.key }, record { old = entry.old.value; new = value }) is_kept
+          (holds next)
+
+  retained : (held : Held) (old new : List (entries-Entry K V)) → RetainsChanged gives held old new → Asks
+      → RetainsEntries asks (holds held) old new
+  retained _ [] _ gone _ = gone
+  retained held (entry ∷ rest) new (changed, is_kept, next, later, gave, others, is) means =
+      let (value, same, asked) = means held next (record { old = entry; new = changed }) is_kept gave in
+      (value, is_kept, holds next, later, asked, retained next rest later others means,
+        is ∙ ap (λ it. cond is_kept (it ∷ later) later) same)
+
+mod _ {K V State : Type 0} {asks : State → RefValue K × MutValue V → Bool → State → Type 𝓁} where
+  retain_shorter : (state : State) (old new : List (entries-Entry K V)) → RetainsEntries asks state old new
+      → length new ≤ length old
+  retain_shorter _ [] new gone = omega only (ap length gone.lower)
+  retain_shorter _ (entry ∷ rest) new (value, is_kept, next, later, _, others, is) =
+      let less = retain_shorter next rest later others in
+      elim (either is_kept) [
+        | inl kept ↦
+            omega only
+              (less, ap length is ∙ ap (λ it. length (cond it (record entry { value = value } ∷ later) later)) kept)
+        | inr goes ↦
+            omega only
+              (less, ap length is ∙ ap (λ it. length (cond it (record entry { value = value } ∷ later) later)) goes)
+      ]
+
+  -- If they are as many as before, each of them is there with its hash.
+  retain_all : (state : State) (old new : List (entries-Entry K V)) → RetainsEntries asks state old new
+      → length new ≡ length old
+      → (i : ℕ) → hashes_of old i ≡ hashes_of new i
+  retain_all _ [] new gone _ i = ap (λ it. hashes_of it i) (sym gone.lower)
+  retain_all _ (entry ∷ rest) new (value, is_kept, next, later, _, others, is) same i =
+      elim (either is_kept) [
+        | inl kept ↦
+            let now = is ∙ ap (λ it. cond it (record entry { value = value } ∷ later) later) kept in
+            at_each (retain_all next rest later others (omega only (same, ap length now))) i
+            ∙ ap (λ it. hashes_of it i) (sym now)
+        | inr goes ↦
+            let now = is ∙ ap (λ it. cond it (record entry { value = value } ∷ later) later) goes in
+            absurd (omega only (same, ap length now, retain_shorter next rest later others))
+      ]
+    where
+      at_each : ((i : ℕ) → hashes_of rest i ≡ hashes_of later i)
+          → (i : ℕ) → hashes_of (entry ∷ rest) i ≡ hashes_of (record entry { value = value } ∷ later) i
+      at_each _ zero = refl
+      at_each each (suc i) = each i
+
+mod _ (g : _) (known : needs.entries-impl-Entries-K-V-retain-known-3 g) where
+  kept_entries : RetainsEntries g.F-FnMut.post known.args.keep known.args.self.old.list known.borrow-retain_mut.new
+  kept_entries =
+      retained (λ it. it.keep)
+        {gives = (entries-impl-Entries-K-V-retain-closure-1-FnMut-members g.K.Value g.V.Value g.F.Value g.F-FnMut
+            g.F-Drop g.K-Drop g.V-Drop (record {})).post}
+        {asks = g.F-FnMut.post} _ known.args.self.old.list _ known.retain_mut.ensures.value
+        (λ held next entry is_kept gives.
+          let fact = gives.lower in
+          let asked : RefValue g.K.Value × MutValue g.V.Value =
+            (record { now = entry.old.key }, record { old = entry.old.value; new = fact.borrow-keep-2.new }) in
+          (fact.borrow-keep-2.new, fact.end-entry,
+            subst (λ it. g.F-FnMut.post held.keep asked it next.keep) (sym fact.self-returns)
+              (subst (λ it. g.F-FnMut.post held.keep asked fact.keep.result it.keep) (sym fact.end-value)
+                fact.keep.ensures)))
+
+pub entries-impl-Entries-K-V-retain-returns : needs.entries-impl-Entries-K-V-retain-returns-goal
+entries-impl-Entries-K-V-retain-returns g known =
+    subst (RetainsEntries g.F-FnMut.post known.args.keep known.args.self.old.list) (sym (ap (λ it. it.list) known.end-self))
+      (kept_entries g known.before)
+
+pub entries-impl-Entries-K-V-retain-invariant_of-self : needs.entries-impl-Entries-K-V-retain-invariant_of-self-goal
+entries-impl-Entries-K-V-retain-invariant_of-self g known =
+    let list = known.args.self.old.list in
+    let new = known.borrow-retain_mut.new in
+    elim known.if-len-before.branch [
+      | inl way ↦
+          record {
+            filed =
+              subst (λ it. Files (hashes_of new) it.slots) (sym way.self-table-is)
+                (subst (λ it. Files (hashes_of it) way.borrow-file_again.new.slots) way.deref.ensures.value
+                  way.file_again.ensures.value);
+          }
+      | inr way ↦
+          record {
+            filed =
+              subst (Files (hashes_of new)) (sym (ap (λ it. it.slots) way.self-table-is))
+                (files_same (hashes_of list) (hashes_of new)
+                  (retain_all {asks = g.F-FnMut.post} known.args.keep list new (kept_entries g known.before)
+                    (sym known.len.ensures.value ∙ way.if-len-before.is ∙ known.len-before.ensures.value))
+                  known.ranges.self-invariant.filed);
+          }
+    ]

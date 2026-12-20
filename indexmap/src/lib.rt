@@ -1,17 +1,21 @@
 // Copyright 2026 The indexmap-rattle Authors
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! A hash map that keeps its pairs in order.
+//! A hash map and a hash set that keep their order.
 
 #![targets("x86_64-linux")]
 #![total]
 
 mod building;
 mod entries;
+mod entry;
 mod hasher;
 pub mod iter;
 mod map;
+pub mod set;
 mod table;
 
+pub use entry::Entry;
 pub use hasher::SteadyHasher;
 pub use map::IndexMap;
+pub use set::IndexSet;

@@ -1,0 +1,159 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the methods do to a list, they do to the list of what its items are mapped to. So what holds of the entries holds
+-- of the pairs, and what holds of the pairs holds of the keys.
+
+from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from Rattle.core.specs.Sequences.Sort use Sorts
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Ordering
+from Rattle.indexmap.crate.proofs.Lists use at_map, at_map_back, swapped_is
+from Rattle.indexmap.specs use change, exchanged, last, moved, swapped_out, with_item, without
+from native.Bool use ltb
+from native.List use drop, get_elem?, length, length-map, map-drop, map-set, map-take, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, map-append, reverse, reverse_aux, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} where
+  pub exchanged_is : (list : List A) (one other : ℕ) (first second : A) → get_elem? list one ≡ some first
+      → get_elem? list other ≡ some second
+      → exchanged one other list ≡ set (set list one second) other first
+  exchanged_is list one other first second one_is other_is =
+      ap
+        (λ it. elim it [
+          | some first ↦
+              elim (get_elem? list other) [ some second ↦ set (set list one second) other first | none ↦ list ]
+          | none ↦ list
+        ])
+        one_is
+      ∙ ap (λ it. elim it [ some second ↦ set (set list one second) other first | none ↦ list ]) other_is
+
+  pub moved_is : (list : List A) (from to : ℕ) (item : A) → get_elem? list from ≡ some item
+      → moved from to list ≡ with_item to item (without from list)
+  moved_is list from to item is =
+      ap (λ it. elim it [ some item ↦ with_item to item (without from list) | none ↦ list ]) is
+
+  -- Without one of the two, nothing changes.
+  stays_one : (one other : ℕ) (list : List A) → get_elem? list one ≡ none → exchanged one other list ≡ list
+  stays_one one other list is =
+      ap
+        (λ it. elim it [
+          | some first ↦
+              elim (get_elem? list other) [ some second ↦ set (set list one second) other first | none ↦ list ]
+          | none ↦ list
+        ])
+        is
+  stays_other : (one other : ℕ) (list : List A) (first : A) → get_elem? list one ≡ some first
+      → get_elem? list other ≡ none
+      → exchanged one other list ≡ list
+  stays_other one other list first one_is is =
+      ap
+        (λ it. elim it [
+          | some first ↦
+              elim (get_elem? list other) [ some second ↦ set (set list one second) other first | none ↦ list ]
+          | none ↦ list
+        ])
+        one_is
+      ∙ ap (λ it. elim it [ some second ↦ set (set list one second) other first | none ↦ list ]) is
+
+mod _ {A B : Type 0} (f : A → B) where
+  pub map_without : (i : ℕ) (list : List A) → map f (without i list) ≡ without i (map f list)
+  map_without i list =
+      map-append f (take i list) (drop (suc i) list)
+      ∙ ap (λ it. it ++ map f (drop (suc i) list)) (map-take f i list)
+      ∙ ap (λ it. take i (map f list) ++ it) (map-drop f (suc i) list)
+
+  pub map_with_item : (i : ℕ) (item : A) (list : List A)
+      → map f (with_item i item list) ≡ with_item i (f item) (map f list)
+  map_with_item i item list =
+      map-append f (take i list) (item ∷ drop i list)
+      ∙ ap (λ it. it ++ f item ∷ map f (drop i list)) (map-take f i list)
+      ∙ ap (λ it. take i (map f list) ++ f item ∷ it) (map-drop f i list)
+
+  pub map_swapped : (i : ℕ) (list : List A) → i < length list → map f (swapped_out i list) ≡ swapped_out i (map f list)
+  map_swapped i list below =
+      let end = has_some list (length list - 1) (omega only (below)) in
+      ap (map f) (swapped_is list i end.0 end.1) ∙ map-take f (length list - 1) (set list i end.0)
+      ∙ ap (take (length list - 1)) (map-set f list i end.0)
+      ∙ ap (λ it. take (it - 1) (set (map f list) i (f end.0))) (sym (length-map list f))
+      ∙ sym
+        (swapped_is (map f list) i (f end.0)
+          (ap (λ it. get_elem? (map f list) (it - 1)) (length-map list f) ∙ at_map f list (length list - 1) end.0 end.1))
+
+  -- An index past the end.
+  pub nothing_there : (list : List A) (i : ℕ) → get_elem? list i ≡ none → get_elem? (map f list) i ≡ none
+  nothing_there list i is = go (get_elem? (map f list) i) refl
+    where
+      go : (found : Option B) → get_elem? (map f list) i ≡ found → get_elem? (map f list) i ≡ none
+      go none found = found
+      go (some item) found = absurd (cc only (sym is ∙ (at_map_back f list i item found).1))
+
+  pub map_moved : (from to : ℕ) (list : List A) → map f (moved from to list) ≡ moved from to (map f list)
+  map_moved from to list = go (get_elem? list from) refl
+    where
+      go : (found : Option A) → get_elem? list from ≡ found → map f (moved from to list) ≡ moved from to (map f list)
+      go (some item) is =
+          ap (λ it. map f (elim it [ some item ↦ with_item to item (without from list) | none ↦ list ])) is
+          ∙ map_with_item to item (without from list) ∙ ap (with_item to (f item)) (map_without from list)
+          ∙ sym
+            (ap (λ it. elim it [ some item ↦ with_item to item (without from (map f list)) | none ↦ map f list ])
+              (at_map f list from item is))
+      go none is =
+          ap (λ it. map f (elim it [ some item ↦ with_item to item (without from list) | none ↦ list ])) is
+          ∙ sym
+            (ap (λ it. elim it [ some item ↦ with_item to item (without from (map f list)) | none ↦ map f list ])
+              (nothing_there list from is))
+
+  pub map_exchanged : (one other : ℕ) (list : List A)
+      → map f (exchanged one other list) ≡ exchanged one other (map f list)
+  map_exchanged one other list = go (get_elem? list one) (get_elem? list other) refl refl
+    where
+      go : (first second : Option A) → get_elem? list one ≡ first → get_elem? list other ≡ second
+          → map f (exchanged one other list) ≡ exchanged one other (map f list)
+      go (some first) (some second) one_is other_is =
+          ap (map f) (exchanged_is list one other first second one_is other_is)
+          ∙ map-set f (set list one second) other first ∙ ap (λ it. set it other (f first)) (map-set f list one second)
+          ∙ sym
+            (exchanged_is (map f list) one other (f first) (f second) (at_map f list one first one_is)
+              (at_map f list other second other_is))
+      go none _ one_is _ =
+          ap (map f) (stays_one one other list one_is) ∙ sym (stays_one one other (map f list) (nothing_there list one one_is))
+      go (some first) none one_is other_is =
+          ap (map f) (stays_other one other list first one_is other_is)
+          ∙ sym (stays_other one other (map f list) (f first) (at_map f list one first one_is) (nothing_there list other other_is))
+
+  pub map_reversed : (list : List A) → map f (reverse list) ≡ reverse (map f list)
+  map_reversed list = go list []
+    where
+      go : (list onto : List A) → map f (reverse_aux list onto) ≡ reverse_aux (map f list) (map f onto)
+      go [] _ = refl
+      go (first ∷ rest) onto = go rest (first ∷ onto)
+
+  pub map_sorted : (cmp : B → B → Ordering) (list new : List A)
+      → Sorts (λ one other. cmp (f one) (f other)) (record { old = list; new = new })
+      → Sorts cmp (record { old = map f list; new = map f new })
+  map_sorted cmp list new (sorted, (source, from_there, stable)) = (in_order, (source, there, keeps))
+    where
+      in_order : (i j : ℕ) (x y : B) → i < j → get_elem? (map f new) i ≡ some x → get_elem? (map f new) j ≡ some y
+          → cmp x y ≢ Greater
+      in_order i j x y below at_x at_y same =
+          let one = at_map_back f new i x at_x in
+          let other = at_map_back f new j y at_y in
+          sorted i j one.0 other.0 below one.1 other.1
+            (ap (λ it. cmp it (f other.0)) one.2 ∙ ap (cmp x) other.2 ∙ same)
+      there : (i : ℕ) (x : B) → get_elem? (map f new) i ≡ some x → get_elem? (map f list) (source i) ≡ some x
+      there i x at_x =
+          let one = at_map_back f new i x at_x in
+          at_map f list (source i) one.0 (from_there i one.0 one.1) ∙ ap some one.2
+      keeps : (i j : ℕ) (x y : B) → i < j → get_elem? (map f new) i ≡ some x → get_elem? (map f new) j ≡ some y
+          → cmp x y ≡ Equal
+          → source i < source j
+      keeps i j x y below at_x at_y same =
+          let one = at_map_back f new i x at_x in
+          let other = at_map_back f new j y at_y in
+          stable i j one.0 other.0 below one.1 other.1
+            (ap (λ it. cmp it (f other.0)) one.2 ∙ ap (cmp x) other.2 ∙ same)

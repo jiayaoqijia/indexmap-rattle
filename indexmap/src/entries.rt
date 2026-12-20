@@ -155,6 +155,23 @@ impl<K, V> Entries<K, V> {
         }
     }
 
+    /// The index of a key.
+    #[inline(always)]
+    pub(crate) fn index_of(&self, key: &K, hash: u64) -> Option<usize>
+    where
+        K: Hash,
+        requires { specs.Picks (K-PartialEq.eq key.now) hash self.now.list }
+        ensures { result ≡ specs.entry_place (K-PartialEq.eq key.now) self.now.list }
+    {
+        if self.list.len() == 0 {
+            return None;
+        }
+        match self.find::<&K>(key, hash) {
+            Some((item, _)) => Some(item),
+            None => None,
+        }
+    }
+
     /// Sets the value of a key. It gives the index of the key, and the old value if there was one.
     #[inline]
     pub(crate) fn insert(&mut self, key: K, value: V, hash: u64) -> (usize, Option<V>)
@@ -364,5 +381,20 @@ impl<K, V> Entries<K, V> {
     {
         self.list.sort_by(|one: &Entry<K, V>, other: &Entry<K, V>| one.key.cmp(&other.key));
         self.table.file_again(&self.list);
+    }
+
+    /// The closure sees each entry in turn, and may change its value.
+    pub(crate) fn retain<F: FnMut(&K, &mut V) -> bool + Unconditional + Drop>(&mut self, mut keep: F)
+    where
+        K: Drop,
+        V: Drop,
+        ensures { specs.RetainsEntries F-FnMut.post keep self.old.list self.new.list }
+    {
+        let before = self.list.len();
+        self.list.retain_mut(move |entry: &mut Entry<K, V>| keep(&entry.key, &mut entry.value));
+        // If all of them stay, so do their numbers.
+        if self.list.len() != before {
+            self.table.file_again(&self.list);
+        }
     }
 }

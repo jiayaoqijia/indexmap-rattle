@@ -11,7 +11,7 @@ Copyright (c) 2016--2017, under the [Apache License 2.0](licenses/indexmap/LICEN
 
 | Files | Follow |
 |:--|:--|
-| `indexmap/src/map.rt`, `indexmap/src/iter.rt`, `indexmap/src/building.rt` | The interface of version 2.15.0, in its `src/map.rs` and `src/map/iter.rs`: the names, the signatures and what each function does |
+| `map.rt`, `entry.rt`, `set.rt`, `iter.rt` and `building.rt` in `indexmap/src` | The interface of version 2.15.0, in its `src/map.rs`, `src/set.rs` and the folders beside them: the names, the signatures and what each function does |
 
 The code inside is new. Like the crate, it has a `Vec` of entries and a hash table of their numbers. The crate takes
 its table from `hashbrown`, and this one has its own.

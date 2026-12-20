@@ -1,0 +1,441 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The methods of a set. Each is one of the map, so the items are the keys of its pairs.
+from RattleGenerated.Prelude use ThisTarget, ⊤
+mod Sets {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.indexmap.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.core.specs.Sequences.Sort use Sorts
+from Rattle.indexmap.crate.closures use set-impl-IndexSet-T-S-retain-closure-1-FnMut-members
+from Rattle.indexmap.crate.proofs.Lists use at_map, at_map_back, placed
+from Rattle.indexmap.crate.proofs.Mapped use
+    map_exchanged, map_moved, map_reversed, map_sorted, map_swapped, map_with_item, map_without, nothing_there
+from Rattle.indexmap.crate.proofs.Orders {𝓁} use there_is, there_misses
+from Rattle.indexmap.specs use
+    AddsSome, Retains, RetainsItems, added, added_all, added_at, shift_added, against, change, exchanged, find, found, inserted, inserted_at,
+    shift_inserted, is_none, is_some, item_at, keys, last, moved, place, seen, seen_item, swapped_out, value_of, with_item, with_value,
+    without
+from Rattle.indexmap.specs.Lemmas use keys_stay
+from RattleOwnership.References use MutValue, RefValue
+from native.Bool use ltb
+from native.List use get_elem?, length, length-map, map-take, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, Perm, [], map-append, reverse, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {K V : Type 0} where
+  abbrev first_of : Option (K × V) → Option K
+  first_of none = none
+  first_of (some pair) = some pair.0
+
+  -- The key at an index.
+  first_at : (pairs : List (K × V)) (i : ℕ) → first_of (get_elem? pairs i) ≡ get_elem? (keys pairs) i
+  first_at pairs i = go (get_elem? pairs i) refl
+    where
+      go : (it : Option (K × V)) → get_elem? pairs i ≡ it → first_of (get_elem? pairs i) ≡ get_elem? (keys pairs) i
+      go none is = ap first_of is ∙ sym (nothing_there (λ pair. pair.0) pairs i is)
+      go (some pair) is = ap first_of is ∙ sym (at_map (λ pair. pair.0) pairs i pair is)
+
+  first_found : (test : K → Bool) (pairs : List (K × V)) → first_of (find test pairs) ≡ found test (keys pairs)
+  first_found test pairs = go (place test (keys pairs))
+    where
+      go : (at : Option ℕ) → first_of (item_at at pairs) ≡ item_at at (keys pairs)
+      go none = refl
+      go (some i) = first_at pairs i
+
+  counted : (pairs : List (K × V)) → length (keys pairs) ≡ length pairs
+  counted pairs = length-map pairs (λ pair. pair.0)
+
+  -- There is a value just if there is a place.
+  mod _ (test : K → Bool) (pairs : List (K × V)) where
+    has_value : (at : Option ℕ) → place test (keys pairs) ≡ at
+        → (is_none (value_of (find test pairs)) ≡ is_none (place test (keys pairs)))
+          × (is_some (value_of (find test pairs)) ≡ is_some (place test (keys pairs)))
+    has_value none at = (ap (λ it. is_none (value_of (item_at it pairs))) at ∙ sym (ap is_none at),
+      ap (λ it. is_some (value_of (item_at it pairs))) at ∙ sym (ap is_some at))
+    has_value (some i) at =
+        let there = placed test (keys pairs) i at in
+        let pair = at_map_back (λ (it : K × V). it.0) pairs i there.0 there.1 in
+        (ap (λ it. is_none (value_of (item_at it pairs))) at ∙ ap (λ it. is_none (value_of it)) pair.1
+          ∙ sym (ap is_none at),
+          ap (λ it. is_some (value_of (item_at it pairs))) at ∙ ap (λ it. is_some (value_of it)) pair.1
+          ∙ sym (ap is_some at))
+
+    pub new_or_not : is_none (value_of (find test pairs)) ≡ is_none (place test (keys pairs))
+    new_or_not = (has_value (place test (keys pairs)) refl).0
+
+    pub there_or_not : is_some (value_of (find test pairs)) ≡ is_some (place test (keys pairs))
+    there_or_not = (has_value (place test (keys pairs)) refl).1
+
+    -- A change of the pairs is one of the keys.
+    pub keys_change : (how : ℕ → List (K × V) → List (K × V)) (how_keys : ℕ → List K → List K)
+        → ((i : ℕ) → i < length pairs → keys (how i pairs) ≡ how_keys i (keys pairs))
+        → keys (change (place test (keys pairs)) how pairs) ≡ change (place test (keys pairs)) how_keys (keys pairs)
+    keys_change how how_keys each = go (place test (keys pairs)) refl
+      where
+        go : (at : Option ℕ) → place test (keys pairs) ≡ at
+            → keys (change at how pairs) ≡ change at how_keys (keys pairs)
+        go none _ = refl
+        go (some i) at =
+            let there = placed test (keys pairs) i at in
+            each i (omega only (at_bound (keys pairs) i there.1, counted pairs))
+
+  pub keys_change_at : (pairs after : List (K × V)) (changed : List K) (i : ℕ)
+      → (i < length pairs → keys after ≡ changed)
+      → keys (cond (ltb i (length pairs)) after pairs) ≡ cond (ltb i (length (keys pairs))) changed (keys pairs)
+  keys_change_at pairs after changed i each =
+      let cases : (i < length pairs) ⊎ (length pairs ≤ i) = omega in
+      elim cases [
+        | inl below ↦
+            ap (λ it. keys (cond it after pairs)) (inside below) ∙ each below
+            ∙ sym
+              (ap (λ it. cond (ltb i it) changed (keys pairs)) (counted pairs)
+              ∙ ap (λ it. cond it changed (keys pairs)) (inside below))
+        | inr past ↦
+            ap (λ it. keys (cond it after pairs)) (outside past)
+            ∙ sym
+              (ap (λ it. cond (ltb i it) changed (keys pairs)) (counted pairs)
+              ∙ ap (λ it. cond it changed (keys pairs)) (outside past))
+      ]
+    where
+      inside : i < length pairs → ltb i (length pairs) ≡ true
+      inside below = grind only (below)
+      outside : length pairs ≤ i → ltb i (length pairs) ≡ false
+      outside past = grind only (past)
+
+  -- ---- What comes in
+
+  mod _ (eq : K → K → Bool) (key : K) (value : V) (pairs : List (K × V)) where
+    pub keys_added : keys (inserted eq key value pairs) ≡ added eq key (keys pairs)
+    keys_added = go (place (eq key) (keys pairs))
+      where
+        go : (at : Option ℕ)
+            → keys (elim at [ some i ↦ with_value i value pairs | none ↦ pairs ++ [ (key, value) ] ])
+              ≡ elim at [ some _ ↦ keys pairs | none ↦ keys pairs ++ [ key ] ]
+        go none = map-append (λ pair. pair.0) pairs [ (key, value) ]
+        go (some i) = keys_stay i value pairs
+
+    pub added_index : inserted_at eq key pairs ≡ added_at eq key (keys pairs)
+    added_index = go (place (eq key) (keys pairs))
+      where
+        go : (at : Option ℕ)
+            → elim at [ some i ↦ i | none ↦ length pairs ] ≡ elim at [ some i ↦ i | none ↦ length (keys pairs) ]
+        go none = sym (counted pairs)
+        go (some _) = refl
+
+    pub keys_shift_added : (to : ℕ) → keys (shift_inserted eq to key value pairs) ≡ shift_added eq to key (keys pairs)
+    keys_shift_added to = go (place (eq key) (keys pairs))
+      where
+        go : (at : Option ℕ)
+            → keys (elim at [ some i ↦ moved i to (with_value i value pairs) | none ↦ with_item to (key, value) pairs ])
+              ≡ elim at [ some i ↦ moved i to (keys pairs) | none ↦ with_item to key (keys pairs) ]
+        go none = map_with_item (λ pair. pair.0) to (key, value) pairs
+        go (some i) =
+            map_moved (λ pair. pair.0) i to (with_value i value pairs) ∙ ap (moved i to) (keys_stay i value pairs)
+
+mod _ {T : Type 0} (eq : T → T → Bool) where
+  adds_one : (item : T) (before now : List T) → AddsSome eq before now → AddsSome eq before (added eq item now)
+  adds_one item before now (items, is) = (items ++ [ item ], ap (added eq item) is ∙ go items before)
+    where
+      go : (items into : List T) → added eq item (added_all eq items into) ≡ added_all eq (items ++ [ item ]) into
+      go [] _ = refl
+      go (first ∷ rest) into = go rest (added eq first into)
+
+mod _ {T State Held : Type 0} (holds : Held → State)
+    {gives : Held → RefValue T × MutValue ⊤ → Bool → Held → Type 𝓁}
+    {asks : State → RefValue T → Bool → State → Type 𝓁} where
+  -- The closure that gets a pair asks the caller's closure about the item.
+  abbrev Asks : Type 𝓁
+  Asks =
+      (held next : Held) (pair : RefValue T × MutValue ⊤) (is_kept : Bool) → gives held pair is_kept next
+      → asks (holds held) pair.0 is_kept (holds next)
+
+  retained_items : (held : Held) (old new : List (T × ⊤)) → Retains gives held old new → Asks
+      → RetainsItems asks (holds held) (keys old) (keys new)
+  retained_items _ [] _ gone _ = record { lower = ap keys gone.lower }
+  retained_items held (pair ∷ rest) new (value, is_kept, next, later, gave, others, is) means =
+      (is_kept, holds next, keys later,
+        means held next (record { now = pair.0 }, record { old = pair.1; new = value }) is_kept gave,
+        retained_items next rest later others means, ap keys is ∙ either_way is_kept)
+    where
+      either_way : (is_kept : Bool)
+          → keys (cond is_kept ((pair.0, value) ∷ later) later) ≡ cond is_kept (pair.0 ∷ keys later) (keys later)
+      either_way true = refl
+      either_way false = refl
+
+-- ---- The methods
+
+pub set-impl-IndexSet-T-S-insert_full-returns : needs.set-impl-IndexSet-T-S-insert_full-returns-goal
+set-impl-IndexSet-T-S-insert_full-returns g known =
+    let pairs = known.fields_of-self.map in
+    let test = g.T-PartialEq.eq known.args.value in
+    ap (λ it. (it, known.is_none.result))
+      (ap (λ it. it.0) known.insert_full-index.ensures.value ∙ added_index g.T-PartialEq.eq known.args.value tt pairs
+      ∙ ap (added_at g.T-PartialEq.eq known.args.value) (sym known.fields_of-self.is))
+    ∙ ap (λ it. (added_at g.T-PartialEq.eq known.args.value known.args.self.old, it))
+      (known.is_none.ensures.value ∙ ap (λ it. is_none it.1) known.insert_full-index.ensures.value
+      ∙ new_or_not test pairs ∙ ap (λ it. is_none (place test it)) (sym known.fields_of-self.is))
+
+pub set-impl-IndexSet-T-S-insert_full-returns-clause-after : needs.set-impl-IndexSet-T-S-insert_full-returns-clause-after-goal
+set-impl-IndexSet-T-S-insert_full-returns-clause-after g known =
+    known.end-self ∙ ap keys known.insert_full-index.ensures.after
+    ∙ keys_added g.T-PartialEq.eq known.args.value tt known.fields_of-self.map
+    ∙ ap (added g.T-PartialEq.eq known.args.value) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-get-returns : needs.set-impl-IndexSet-T-S-get-returns-goal
+set-impl-IndexSet-T-S-get-returns g known =
+    let pairs = known.fields_of-self.map in
+    let test = against g.Q-PartialEq.eq g.T-Borrow.borrowed known.args.value in
+    elim known.match-get_key_value.branch [
+      | inl way ↦
+          ap seen_item way.value-is ∙ ap (λ it. first_of (seen it)) (sym way.in-Some.is) ∙ ap first_of known.get_key_value.ensures.value
+          ∙ first_found test pairs ∙ ap (found test) (sym known.fields_of-self.is)
+      | inr way ↦
+          ap seen_item way.value-is ∙ ap (λ it. first_of (seen it)) (sym way.in-None.is) ∙ ap first_of known.get_key_value.ensures.value
+          ∙ first_found test pairs ∙ ap (found test) (sym known.fields_of-self.is)
+    ]
+
+pub set-impl-IndexSet-T-S-get_index-returns : needs.set-impl-IndexSet-T-S-get_index-returns-goal
+set-impl-IndexSet-T-S-get_index-returns g known =
+    let pairs = known.fields_of-self.map in
+    elim known.match-get_index.branch [
+      | inl way ↦
+          ap seen_item way.value-is ∙ ap (λ it. first_of (seen it)) (sym way.in-Some.is) ∙ ap first_of known.get_index.ensures.value
+          ∙ first_at pairs known.args.index ∙ ap (λ it. get_elem? it known.args.index) (sym known.fields_of-self.is)
+      | inr way ↦
+          ap seen_item way.value-is ∙ ap (λ it. first_of (seen it)) (sym way.in-None.is) ∙ ap first_of known.get_index.ensures.value
+          ∙ first_at pairs known.args.index ∙ ap (λ it. get_elem? it known.args.index) (sym known.fields_of-self.is)
+    ]
+
+pub set-impl-IndexSet-T-S-swap_take-returns : needs.set-impl-IndexSet-T-S-swap_take-returns-goal
+set-impl-IndexSet-T-S-swap_take-returns g known =
+    let pairs = known.fields_of-self.map in
+    let test = against g.Q-PartialEq.eq g.T-Borrow.borrowed known.args.value in
+    elim known.match-swap_remove_entry.branch [
+      | inl way ↦
+          way.value-2-is ∙ ap (λ it. first_of it) (sym way.in-Some.is) ∙ ap first_of known.swap_remove_entry.ensures.value
+          ∙ first_found test pairs ∙ ap (found test) (sym known.fields_of-self.is)
+      | inr way ↦
+          way.value-2-is ∙ ap (λ it. first_of it) (sym way.in-None.is) ∙ ap first_of known.swap_remove_entry.ensures.value
+          ∙ first_found test pairs ∙ ap (found test) (sym known.fields_of-self.is)
+    ]
+
+pub set-impl-IndexSet-T-S-swap_take-returns-clause-after : needs.set-impl-IndexSet-T-S-swap_take-returns-clause-after-goal
+set-impl-IndexSet-T-S-swap_take-returns-clause-after g known =
+    let pairs = known.fields_of-self.map in
+    let test = against g.Q-PartialEq.eq g.T-Borrow.borrowed known.args.value in
+    known.end-self ∙ ap keys known.swap_remove_entry.ensures.after
+    ∙ keys_change test pairs swapped_out swapped_out (λ i below. map_swapped (λ pair. pair.0) i pairs below)
+    ∙ ap (λ it. change (place test it) swapped_out it) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-shift_take-returns : needs.set-impl-IndexSet-T-S-shift_take-returns-goal
+set-impl-IndexSet-T-S-shift_take-returns g known =
+    let pairs = known.fields_of-self.map in
+    let test = against g.Q-PartialEq.eq g.T-Borrow.borrowed known.args.value in
+    elim known.match-shift_remove_entry.branch [
+      | inl way ↦
+          way.value-2-is ∙ ap (λ it. first_of it) (sym way.in-Some.is) ∙ ap first_of known.shift_remove_entry.ensures.value
+          ∙ first_found test pairs ∙ ap (found test) (sym known.fields_of-self.is)
+      | inr way ↦
+          way.value-2-is ∙ ap (λ it. first_of it) (sym way.in-None.is) ∙ ap first_of known.shift_remove_entry.ensures.value
+          ∙ first_found test pairs ∙ ap (found test) (sym known.fields_of-self.is)
+    ]
+
+pub set-impl-IndexSet-T-S-shift_take-returns-clause-after : needs.set-impl-IndexSet-T-S-shift_take-returns-clause-after-goal
+set-impl-IndexSet-T-S-shift_take-returns-clause-after g known =
+    let pairs = known.fields_of-self.map in
+    let test = against g.Q-PartialEq.eq g.T-Borrow.borrowed known.args.value in
+    known.end-self ∙ ap keys known.shift_remove_entry.ensures.after
+    ∙ keys_change test pairs without without (λ i _. map_without (λ pair. pair.0) i pairs)
+    ∙ ap (λ it. change (place test it) without it) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-swap_remove-returns : needs.set-impl-IndexSet-T-S-swap_remove-returns-goal
+set-impl-IndexSet-T-S-swap_remove-returns g known =
+    let pairs = known.fields_of-self.map in
+    let test = against g.Q-PartialEq.eq g.T-Borrow.borrowed known.args.value in
+    known.is_some.ensures.value ∙ ap is_some known.swap_remove.ensures.value ∙ there_or_not test pairs
+    ∙ ap (λ it. is_some (place test it)) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-swap_remove-returns-clause-after : needs.set-impl-IndexSet-T-S-swap_remove-returns-clause-after-goal
+set-impl-IndexSet-T-S-swap_remove-returns-clause-after g known =
+    let pairs = known.fields_of-self.map in
+    let test = against g.Q-PartialEq.eq g.T-Borrow.borrowed known.args.value in
+    known.end-self ∙ ap keys known.swap_remove.ensures.after
+    ∙ keys_change test pairs swapped_out swapped_out (λ i below. map_swapped (λ pair. pair.0) i pairs below)
+    ∙ ap (λ it. change (place test it) swapped_out it) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-shift_remove-returns : needs.set-impl-IndexSet-T-S-shift_remove-returns-goal
+set-impl-IndexSet-T-S-shift_remove-returns g known =
+    let pairs = known.fields_of-self.map in
+    let test = against g.Q-PartialEq.eq g.T-Borrow.borrowed known.args.value in
+    known.is_some.ensures.value ∙ ap is_some known.shift_remove.ensures.value ∙ there_or_not test pairs
+    ∙ ap (λ it. is_some (place test it)) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-shift_remove-returns-clause-after : needs.set-impl-IndexSet-T-S-shift_remove-returns-clause-after-goal
+set-impl-IndexSet-T-S-shift_remove-returns-clause-after g known =
+    let pairs = known.fields_of-self.map in
+    let test = against g.Q-PartialEq.eq g.T-Borrow.borrowed known.args.value in
+    known.end-self ∙ ap keys known.shift_remove.ensures.after
+    ∙ keys_change test pairs without without (λ i _. map_without (λ pair. pair.0) i pairs)
+    ∙ ap (λ it. change (place test it) without it) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-swap_remove_index-returns : needs.set-impl-IndexSet-T-S-swap_remove_index-returns-goal
+set-impl-IndexSet-T-S-swap_remove_index-returns g known =
+    let pairs = known.fields_of-self.map in
+    elim known.match-swap_remove_index.branch [
+      | inl way ↦
+          way.value-2-is ∙ ap (λ it. first_of it) (sym way.in-Some.is) ∙ ap first_of known.swap_remove_index.ensures.value
+          ∙ first_at pairs known.args.index ∙ ap (λ it. get_elem? it known.args.index) (sym known.fields_of-self.is)
+      | inr way ↦
+          way.value-2-is ∙ ap (λ it. first_of it) (sym way.in-None.is) ∙ ap first_of known.swap_remove_index.ensures.value
+          ∙ first_at pairs known.args.index ∙ ap (λ it. get_elem? it known.args.index) (sym known.fields_of-self.is)
+    ]
+
+pub set-impl-IndexSet-T-S-swap_remove_index-returns-clause-after : needs.set-impl-IndexSet-T-S-swap_remove_index-returns-clause-after-goal
+set-impl-IndexSet-T-S-swap_remove_index-returns-clause-after g known =
+    let pairs = known.fields_of-self.map in
+    let i = known.args.index in
+    known.end-self ∙ ap keys known.swap_remove_index.ensures.after
+    ∙ keys_change_at pairs (swapped_out i pairs) (swapped_out i (keys pairs)) i
+      (λ below. map_swapped (λ pair. pair.0) known.args.index pairs below)
+    ∙ ap (λ it. cond (ltb i (length it)) (swapped_out i it) it) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-shift_remove_index-returns : needs.set-impl-IndexSet-T-S-shift_remove_index-returns-goal
+set-impl-IndexSet-T-S-shift_remove_index-returns g known =
+    let pairs = known.fields_of-self.map in
+    elim known.match-shift_remove_index.branch [
+      | inl way ↦
+          way.value-2-is ∙ ap (λ it. first_of it) (sym way.in-Some.is) ∙ ap first_of known.shift_remove_index.ensures.value
+          ∙ first_at pairs known.args.index ∙ ap (λ it. get_elem? it known.args.index) (sym known.fields_of-self.is)
+      | inr way ↦
+          way.value-2-is ∙ ap (λ it. first_of it) (sym way.in-None.is) ∙ ap first_of known.shift_remove_index.ensures.value
+          ∙ first_at pairs known.args.index ∙ ap (λ it. get_elem? it known.args.index) (sym known.fields_of-self.is)
+    ]
+
+pub set-impl-IndexSet-T-S-shift_remove_index-returns-clause-after : needs.set-impl-IndexSet-T-S-shift_remove_index-returns-clause-after-goal
+set-impl-IndexSet-T-S-shift_remove_index-returns-clause-after g known =
+    let pairs = known.fields_of-self.map in
+    let i = known.args.index in
+    known.end-self ∙ ap keys known.shift_remove_index.ensures.after
+    ∙ keys_change_at pairs (without i pairs) (without i (keys pairs)) i
+      (λ _. map_without (λ pair. pair.0) known.args.index pairs)
+    ∙ ap (λ it. cond (ltb i (length it)) (without i it) it) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-pop-returns : needs.set-impl-IndexSet-T-S-pop-returns-goal
+set-impl-IndexSet-T-S-pop-returns g known =
+    let pairs = known.fields_of-self.map in
+    elim known.match-pop.branch [
+      | inl way ↦
+          way.value-2-is ∙ ap (λ it. first_of it) (sym way.in-Some.is) ∙ ap first_of known.pop.ensures.value ∙ first_at pairs (length pairs - 1)
+          ∙ ap (λ it. get_elem? (keys pairs) (it - 1)) (sym (counted pairs)) ∙ ap last (sym known.fields_of-self.is)
+      | inr way ↦
+          way.value-2-is ∙ ap (λ it. first_of it) (sym way.in-None.is) ∙ ap first_of known.pop.ensures.value ∙ first_at pairs (length pairs - 1)
+          ∙ ap (λ it. get_elem? (keys pairs) (it - 1)) (sym (counted pairs)) ∙ ap last (sym known.fields_of-self.is)
+    ]
+
+pub set-impl-IndexSet-T-S-pop-returns-clause-after : needs.set-impl-IndexSet-T-S-pop-returns-clause-after-goal
+set-impl-IndexSet-T-S-pop-returns-clause-after g known =
+    let pairs = known.fields_of-self.map in
+    known.end-self ∙ ap keys known.pop.ensures.after ∙ map-take (λ pair. pair.0) (length pairs - 1) pairs
+    ∙ ap (λ it. take (it - 1) (keys pairs)) (sym (counted pairs))
+    ∙ ap (λ it. take (length it - 1) it) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-truncate-returns : needs.set-impl-IndexSet-T-S-truncate-returns-goal
+set-impl-IndexSet-T-S-truncate-returns g known =
+    known.end-self ∙ ap keys known.truncate.ensures.value ∙ map-take (λ pair. pair.0) known.args.len known.fields_of-self.map
+    ∙ ap (take known.args.len) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-swap_indices-returns : needs.set-impl-IndexSet-T-S-swap_indices-returns-goal
+set-impl-IndexSet-T-S-swap_indices-returns g known =
+    known.end-self ∙ ap keys known.swap_indices.ensures.value
+    ∙ map_exchanged (λ pair. pair.0) known.args.a known.args.b known.fields_of-self.map
+    ∙ ap (exchanged known.args.a known.args.b) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-move_index-returns : needs.set-impl-IndexSet-T-S-move_index-returns-goal
+set-impl-IndexSet-T-S-move_index-returns g known =
+    known.end-self ∙ ap keys known.move_index.ensures.value
+    ∙ map_moved (λ pair. pair.0) known.args.from known.args.to known.fields_of-self.map
+    ∙ ap (moved known.args.from known.args.to) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-reverse-returns : needs.set-impl-IndexSet-T-S-reverse-returns-goal
+set-impl-IndexSet-T-S-reverse-returns g known =
+    known.end-self ∙ ap keys known.reverse.ensures.value ∙ map_reversed (λ pair. pair.0) known.fields_of-self.map
+    ∙ ap reverse (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-sort-returns-clause-permutes : needs.set-impl-IndexSet-T-S-sort-returns-clause-permutes-goal
+set-impl-IndexSet-T-S-sort-returns-clause-permutes g known =
+    subst (λ it. Perm it known.args.self.new) (sym known.fields_of-self.is)
+      (subst (Perm (keys known.fields_of-self.map)) (sym known.end-self)
+        (std.List.Perm.map (λ pair. pair.0) known.sort_keys.ensures.permutes))
+
+pub set-impl-IndexSet-T-S-sort-returns-clause-sorts : needs.set-impl-IndexSet-T-S-sort-returns-clause-sorts-goal
+set-impl-IndexSet-T-S-sort-returns-clause-sorts g known =
+    subst (λ it. Sorts g.T-Ord.cmp (record { old = it; new = known.args.self.new })) (sym known.fields_of-self.is)
+      (subst (λ it. Sorts g.T-Ord.cmp (record { old = keys known.fields_of-self.map; new = it })) (sym known.end-self)
+        (map_sorted (λ pair. pair.0) g.T-Ord.cmp known.fields_of-self.map _ known.sort_keys.ensures.sorts))
+
+pub set-impl-IndexSet-T-S-shift_insert-returns : needs.set-impl-IndexSet-T-S-shift_insert-returns-goal
+set-impl-IndexSet-T-S-shift_insert-returns g known =
+    let pairs = known.fields_of-self.map in
+    let test = g.T-PartialEq.eq known.args.value in
+    known.is_none.ensures.value ∙ ap (λ it. is_none it.1) known.insert_full-from.ensures.value ∙ new_or_not test pairs
+    ∙ ap (λ it. is_none (place test it)) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-shift_insert-returns-clause-after : needs.set-impl-IndexSet-T-S-shift_insert-returns-clause-after-goal
+set-impl-IndexSet-T-S-shift_insert-returns-clause-after g known =
+    let pairs = known.fields_of-self.map in
+    let eq = g.T-PartialEq.eq in
+    let item = known.args.value in
+    let to = known.args.index in
+    known.end-self
+    ∙ ap keys
+      (known.move_index.ensures.value
+      ∙ ap (λ it. moved it to known.borrow-insert_full.new) (ap (λ it. it.0) known.insert_full-from.ensures.value)
+      ∙ ap (moved (inserted_at eq item pairs) to) known.insert_full-from.ensures.after ∙ there_is eq item tt pairs to)
+    ∙ keys_shift_added eq item tt pairs to ∙ ap (shift_added eq to item) (sym known.fields_of-self.is)
+
+pub set-impl-IndexSet-T-S-shift_insert-move_index-allowed : needs.set-impl-IndexSet-T-S-shift_insert-move_index-allowed-goal
+set-impl-IndexSet-T-S-shift_insert-move_index-allowed g known which =
+    let pairs = known.fields_of-self.map in
+    let eq = g.T-PartialEq.eq in
+    let item = known.args.value in
+    let to = known.args.index in
+    inl
+      (subst (λ it. elim (place (eq item) it) [ some _ ↦ length it ≤ to | none ↦ length it < to ])
+        (sym known.fields_of-self.is)
+        (subst (λ it. elim (place (eq item) (keys pairs)) [ some _ ↦ it ≤ to | none ↦ it < to ]) (sym (counted pairs))
+          (there_misses eq item tt pairs to
+            (subst (λ it. (length it ≤ inserted_at eq item pairs) ⊎ (length it ≤ to)) known.insert_full-from.ensures.after
+              (subst (λ it. (length known.borrow-insert_full.new ≤ it) ⊎ (length known.borrow-insert_full.new ≤ to))
+                (ap (λ it. it.0) known.insert_full-from.ensures.value) which)))))
+
+pub set-impl-IndexSet-T-S-retain-returns : needs.set-impl-IndexSet-T-S-retain-returns-goal
+set-impl-IndexSet-T-S-retain-returns g known =
+    subst (λ it. RetainsItems g.F-FnMut.post known.args.keep it known.args.self.new) (sym known.fields_of-self.is)
+      (subst (RetainsItems g.F-FnMut.post known.args.keep (keys known.fields_of-self.map)) (sym known.end-self)
+        (retained_items (λ it. it.keep)
+          {gives = (set-impl-IndexSet-T-S-retain-closure-1-FnMut-members g.T.Value g.S.Value g.T-PartialEq g.T-Eq
+              g.T-Hash g.S-Hasher.Value g.S-Hasher-Hasher g.S-Hasher-Drop g.S-BuildHasher g.S-SteadyHasher g.F.Value
+              g.F-FnMut g.F-Drop g.T-Drop (record {})).post}
+          {asks = g.F-FnMut.post} _ known.fields_of-self.map _ known.retain.ensures.value
+          (λ held next pair is_kept gives.
+            let fact = gives.lower in
+            subst (λ it. g.F-FnMut.post held.keep pair.0 it next.keep) (sym fact.self-returns)
+              (subst (λ it. g.F-FnMut.post held.keep pair.0 fact.keep.result it.keep) (sym fact.end-value-2)
+                fact.keep.ensures))))
+
+pub set-impl-Extend-T-for-IndexSet-T-S-extend-loop-item-init :
+    needs.set-impl-Extend-T-for-IndexSet-T-S-extend-loop-item-init-goal
+set-impl-Extend-T-for-IndexSet-T-S-extend-loop-item-init g known = ([], refl)
+
+pub set-impl-Extend-T-for-IndexSet-T-S-extend-loop-item-preserved :
+    needs.set-impl-Extend-T-for-IndexSet-T-S-extend-loop-item-preserved-goal
+set-impl-Extend-T-for-IndexSet-T-S-extend-loop-item-preserved g known =
+    subst (AddsSome g.T-PartialEq.eq known.args.self.old) (sym known.insert.ensures.after)
+      (adds_one g.T-PartialEq.eq known.in-Some.field-0 known.args.self.old known.loop-item.self
+        known.loop-item.invariant)

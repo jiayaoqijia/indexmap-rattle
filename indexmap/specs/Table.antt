@@ -5,7 +5,7 @@
 -- to read it.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from native.Bool use eqb, ltb
+from native.Bool use eqb
 from native.List use get_elem?, length
 from std.Bool use cond
 from std.List use List, [], ◌∷◌
@@ -48,10 +48,6 @@ Hashes = ℕ → Option ℕ
 
 abbrev pub with_at : (item : ℕ) → Option ℕ → Hashes → Hashes
 with_at item hash hashes i = cond (eqb i item) hash (hashes i)
-
--- The entries from the one after `gone` move down by 1.
-abbrev pub moved_down : (gone : ℕ) → Hashes → Hashes
-moved_down gone hashes i = cond (ltb i gone) (hashes i) (hashes (suc i))
 
 abbrev pub IsPower : ℕ → Type 0
 IsPower count = (k : ℕ) × (count ≡ 2 ^ k)

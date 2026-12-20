@@ -4,12 +4,13 @@
 -- What the methods of a map do to its pairs.
 
 from Prim.Native.Nat use suc, zero, ℕ
-from Rattle.indexmap.specs.Lists use item_at, place
-from RattleOwnership.References use RefValue
+from Rattle.indexmap.specs.Lists use item_at, moved, place, with_item
+from RattleOwnership.References use MutValue, RefValue
 from native.List use get_elem?, length
-from std.Bool use Bool
+from std.Bool use Bool, cond
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
+from std.Logic use Lift
 from std.Path use ◌≡◌
 
 mod _ {K V : Type 0} where
@@ -77,3 +78,36 @@ mod _ {K V : Type 0} where
   -- The keys stay where they are, and new ones may come after them.
   abbrev pub KeepsKeys : (before after : List (K × V)) → Type 0
   KeepsKeys before after = (more : List K) × (keys after ≡ keys before ++ more)
+
+  -- `shift_insert` gives a known key this index with a new value, and else puts the pair there.
+  abbrev pub shift_inserted : (eq : K → K → Bool) (to : ℕ) (key : K) (value : V) → List (K × V) → List (K × V)
+  shift_inserted eq to key value pairs =
+      elim (place (eq key) (keys pairs)) [
+        | some i ↦ moved i to (with_value i value pairs)
+        | none ↦ with_item to (key, value) pairs
+      ]
+
+  -- The closure sees each pair in turn, and may change its value. A pair that it keeps has the new value.
+  mod _ {𝓁} {State : Type 0} (gives : State → RefValue K × MutValue V → Bool → State → Type 𝓁) where
+    abbrev pub Retains : State → (before after : List (K × V)) → Type 𝓁
+    Retains _ [] after = Lift {0, 𝓁} (after ≡ [])
+    Retains state (pair ∷ rest) after =
+        (value : V) × (is_kept : Bool) × (next : State) × (later : List (K × V))
+        × gives state (record { now = pair.0 }, record { old = pair.1; new = value }) is_kept next
+        × Retains next rest later
+        × (after ≡ cond is_kept ((pair.0, value) ∷ later) later)
+
+  -- What `or_insert` and the like lend. A known key has a value already. A new one gets one that is `made` for it.
+  abbrev pub Enters {𝓁} : (eq : K → K → Bool) (key : K) (made : V → Type 𝓁) (before after : List (K × V))
+      → (lent : MutValue V) → Type 𝓁
+  Enters eq key made before after lent =
+      elim (place (eq key) (keys before)) [
+        | some i ↦
+            Lift {0, 𝓁} ((value_of (get_elem? before i) ≡ some lent.old) × (after ≡ with_value i lent.new before))
+        | none ↦ made lent.old × Lift {0, 𝓁} (after ≡ before ++ [ (key, lent.new) ])
+      ]
+
+-- A map and a key.
+pub record EntryOf (K V : Type 0) : Type 0 where
+  pub map : MutValue (List (K × V))
+  pub key : K

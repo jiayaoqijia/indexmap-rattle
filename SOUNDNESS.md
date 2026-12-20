@@ -7,17 +7,18 @@ has the details.
 
 ## What is proved
 
-**Each function of the map does what its contract says.** This holds for every type of key and value, every number of
-pairs, every sequence of calls, and every hasher that gives a key the same hash each time. A bad hasher, even one that
-gives all keys the same hash, makes a map slow and not wrong. The contracts are in
-[`indexmap/src/map.rt`](indexmap/src/map.rt), [`indexmap/src/iter.rt`](indexmap/src/iter.rt) and
-[`indexmap/src/building.rt`](indexmap/src/building.rt). Their words are in
-[`indexmap/specs/Lists.antt`](indexmap/specs/Lists.antt) and [`indexmap/specs/Pairs.antt`](indexmap/specs/Pairs.antt).
+**Each function of the map and of the set does what its contract says.** This holds for every type of key and value,
+every number of pairs, every sequence of calls, and every hasher that gives a key the same hash each time. A bad hasher,
+even one that gives all keys the same hash, makes a map slow and not wrong. The contracts are in `map.rt`, `entry.rt`,
+`set.rt`, `iter.rt` and `building.rt` in [`indexmap/src`](indexmap/src). Their words are in `Lists.antt`, `Pairs.antt`
+and `Items.antt` in [`indexmap/specs`](indexmap/specs).
 
-**They panic only where a contract says so, and always end.** Only `map[&key]` does, and only if the key is missing.
-The proof assumes that your own code that they call doesn't panic and ends: the `==` and the hash of your keys, your
-hasher, and the destructors of your keys and values. `extend` and `from_iter` end if the iterator that they get does.
-Running out of memory or stack isn't a panic, and ends the program.
+**They panic only where a contract says so, and always end.** `map[&key]` does if the key is missing, and
+`swap_indices`, `move_index` and `shift_insert` do if there is no such index.
+The proof assumes that your own code that they call doesn't panic and ends: the `==`, the hash and the order of your
+keys, your hasher, the closures that you give to `retain` and `or_insert_with`, and the destructors of your keys and
+values. `extend` and `from_iter` end if the iterator that they get does. Running out of memory or stack isn't a panic,
+and ends the program.
 
 **Every program that Bazel builds here has no undefined behaviour, whatever its input.** Those are the ones in
 `example`, `tests/vector_test` and `bench`. None reads or writes out of bounds, or uses freed or uninitialised memory.
@@ -37,7 +38,7 @@ A program of yours that uses the map needs its own build, and gets its own proof
 | Can someone make it slow by picking the keys? | Yes. The hash has a fixed seed |
 | How much memory does it use? The functions that remove pairs don't make the table or the `Vec` smaller | Nothing |
 | Are pairs dropped as soon as they go, and once? | A test counts the drops of `Rc`s |
-| Does it behave as the Rust crate does? | 338,010 random calls give the same answers and leave the same pairs. The contracts say nothing of the crate |
+| Does it behave as the Rust crate does? | 430,020 random calls give the same answers and leave the same pairs. The contracts say nothing of the crate |
 | Can a program run out of memory or stack? | Nothing. Either one ends the program, and the theorem allows that |
 
 ## What the proofs rest on

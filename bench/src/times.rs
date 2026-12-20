@@ -119,6 +119,52 @@ fn walk(size: usize) {
     report("a step of an iterator", size, start, rounds * size);
 }
 
+fn count(size: usize) {
+    let mut s = full(size);
+    let keys = keys(size, 0);
+    let rounds = STEPS / size;
+    let start = Instant::now();
+    for _ in 0..rounds {
+        for &key in &keys {
+            *s.entry(black_box(key)).or_insert(0) += 1;
+        }
+    }
+    black_box(&s);
+    report("entry, or_insert, the key is there", size, start, rounds * size);
+}
+
+fn filter(size: usize) {
+    let mut s = full(size);
+    let rounds = STEPS / size;
+    let start = Instant::now();
+    for _ in 0..rounds {
+        // Half of the pairs go, and come back at the end.
+        s.retain(|key: &u64, _: &mut u64| *key % 2 == 0);
+        for i in 0..size / 2 {
+            s.insert(i as u64 * 14 + 7, 1);
+        }
+    }
+    black_box(&s);
+    report("retain half, insert the others", size, start, rounds * size);
+}
+
+fn sort(size: usize) {
+    let mut s = full(size);
+    let keys = keys(size, 0);
+    let rounds = STEPS / size;
+    let start = Instant::now();
+    for _ in 0..rounds {
+        for &key in &keys[..size / 10] {
+            if let Some(value) = s.swap_remove(&key) {
+                s.insert(key, value);
+            }
+        }
+        s.sort_keys();
+    }
+    black_box(&s);
+    report("move a tenth, then sort_keys", size, start, rounds * size);
+}
+
 // The size stays, and no key comes back.
 fn churn(size: usize) {
     let mut s = full(size);
@@ -178,6 +224,9 @@ pub fn all() {
         swap_out(size);
         churn(size);
         pop(size);
+        count(size);
+        filter(size);
+        sort(size);
         if size <= 1000 {
             shift_out(size);
         }

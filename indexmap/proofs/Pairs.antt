@@ -49,47 +49,8 @@ mod _ {K V : Type 0} where
   pairs_set (first ∷ rest) (suc i) entry value there =
       ap (λ it. pair_of first ∷ it) (pairs_set rest i entry value there)
 
-  pub pairs_take : (count : ℕ) (entries : List (entries-Entry K V))
-      → pairs_of (take count entries) ≡ take count (pairs_of entries)
-  pairs_take zero _ = refl
-  pairs_take (suc _) [] = refl
-  pairs_take (suc count) (first ∷ rest) = ap (λ it. pair_of first ∷ it) (pairs_take count rest)
-
-  pairs_drop : (count : ℕ) (entries : List (entries-Entry K V))
-      → pairs_of (drop count entries) ≡ drop count (pairs_of entries)
-  pairs_drop zero _ = refl
-  pairs_drop (suc _) [] = refl
-  pairs_drop (suc count) (_ ∷ rest) = pairs_drop count rest
-
-  pub pairs_without : (i : ℕ) (entries : List (entries-Entry K V))
-      → pairs_of (without i entries) ≡ without i (pairs_of entries)
-  pairs_without i entries =
-      map-append pair_of (take i entries) (drop (suc i) entries)
-      ∙ ap (λ it. it ++ pairs_of (drop (suc i) entries)) (pairs_take i entries)
-      ∙ ap (λ it. take i (pairs_of entries) ++ it) (pairs_drop (suc i) entries)
-
-  pairs_write : (entries : List (entries-Entry K V)) (i : ℕ) (entry : entries-Entry K V)
-      → pairs_of (set entries i entry) ≡ set (pairs_of entries) i (pair_of entry)
-  pairs_write [] _ _ = refl
-  pairs_write (_ ∷ _) zero _ = refl
-  pairs_write (first ∷ rest) (suc i) entry = ap (λ it. pair_of first ∷ it) (pairs_write rest i entry)
-
   pub pairs_length : (entries : List (entries-Entry K V)) → length (pairs_of entries) ≡ length entries
   pairs_length entries = length-map entries pair_of
-
-  pairs_last : (entries : List (entries-Entry K V)) (end : entries-Entry K V) → last entries ≡ some end
-      → last (pairs_of entries) ≡ some (pair_of end)
-  pairs_last entries end is =
-      ap (λ it. get_elem? (pairs_of entries) (it - 1)) (pairs_length entries) ∙ pair_at entries (length entries - 1) is
-
-  pub pairs_swapped : (i : ℕ) (entries : List (entries-Entry K V)) → i < length entries
-      → pairs_of (swapped_out i entries) ≡ swapped_out i (pairs_of entries)
-  pairs_swapped i entries below =
-      let end = has_some entries (length entries - 1) (omega only (below)) in
-      ap pairs_of (swapped_is entries i end.0 end.1) ∙ pairs_take (length entries - 1) (set entries i end.0)
-      ∙ ap (take (length entries - 1)) (pairs_write entries i end.0)
-      ∙ ap (λ it. take (it - 1) (set (pairs_of entries) i (pair_of end.0))) (sym (pairs_length entries))
-      ∙ sym (swapped_is (pairs_of entries) i (pair_of end.0) (pairs_last entries end.0 end.1))
 
   -- ---- What `find_full` gives
 
@@ -103,7 +64,7 @@ mod _ {K V : Type 0} where
 
 -- ---- No two keys are equal
 
-mod _ {K V : Type 0} (eq : K → K → Bool) (hashes : K → ℕ → Type 0) where
+mod _ {K V : Type 0} where
   -- Each entry was there before, maybe with another value, and none is there twice.
   pub record Comes (old new : List (entries-Entry K V)) : Type 0 where
     pub from : ℕ → ℕ
@@ -112,6 +73,7 @@ mod _ {K V : Type 0} (eq : K → K → Bool) (hashes : K → ℕ → Type 0) whe
           × (before.hash ≡ entry.hash)
     pub once : (i j : ℕ) → i < length new → j < length new → from i ≡ from j → i ≡ j
 
+mod _ {K V : Type 0} (eq : K → K → Bool) (hashes : K → ℕ → Type 0) where
   pub still_sound : (old new : List (entries-Entry K V)) → Comes old new → Sound eq hashes old → Sound eq hashes new
   still_sound old new comes sound = record {
     hashed = λ i entry there.

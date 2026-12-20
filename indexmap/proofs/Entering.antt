@@ -1,0 +1,114 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A key gets an entry if it has none, and its value is lent.
+mod Entering {𝓁} where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end
+from Rattle.core.specs.Traits.Cmp use IsEquivalence
+from Rattle.indexmap.crate.proofs.Lists use placed, same_some
+from Rattle.indexmap.crate.proofs.Pairs use pair_at, pairs_set, place_keys, sound_push, sound_set
+from Rattle.indexmap.specs use Enters, Sound, entry_place, pair_of, pairs_of, value_of, with_value
+from Rattle.indexmap.types use entries-Entry
+from RattleOwnership.References use MutValue
+from native.List use get_elem?, length, length-append, set
+from std.Bool use Bool, true
+from std.List use List, [], map-append, ◌++◌, ◌∷◌
+from std.Logic use Lift
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+set_end : {A : Type 0} (list : List A) (old new : A) → set (list ++ [ old ]) (length list) new ≡ list ++ [ new ]
+set_end [] _ _ = refl
+set_end (first ∷ rest) old new = ap (λ it. first ∷ it) (set_end rest old new)
+
+mod _ {K V : Type 0} (eq : K → K → Bool) (key : K) (hash : ℕ) (made : V → Type 𝓁)
+    (list ready : List (entries-Entry K V)) (item : ℕ) where
+  abbrev pub ReadyAs : Option ℕ → Type 𝓁
+  ReadyAs none =
+      (value : V) × made value
+      × Lift {0, 𝓁}
+        ((item ≡ length list) × (ready ≡ list ++ [ record { key = key; value = value; hash = hash } ]))
+  ReadyAs (some i) = Lift {0, 𝓁} ((item ≡ i) × (ready ≡ list))
+
+  -- The entry `item` is that of the key, among those that are ready.
+  abbrev pub Ready : Type 𝓁
+  Ready = ReadyAs (entry_place (eq key) list)
+
+  pub ready_at : Ready → (entry : entries-Entry K V) × (get_elem? ready item ≡ some entry)
+  ready_at = go (entry_place (eq key) list) refl
+    where
+      go : (found : Option ℕ) → entry_place (eq key) list ≡ found → ReadyAs found
+          → (entry : entries-Entry K V) × (get_elem? ready item ≡ some entry)
+      go none _ (value, _, facts) =
+          let entry : entries-Entry K V = record { key = key; value = value; hash = hash } in
+          (entry, ap (get_elem? ready) facts.lower.0 ∙ ap (λ it. get_elem? it (length list)) facts.lower.1 ∙ at_end list entry)
+      go (some i) is facts =
+          let there = placed (λ (it : entries-Entry K V). eq key it.key) list i is in
+          (there.0, ap (get_elem? ready) facts.lower.0 ∙ ap (λ it. get_elem? it i) facts.lower.1 ∙ there.1)
+
+  pub ready_below : Ready → item < length ready
+  ready_below facts = at_bound ready item (ready_at facts).1
+
+  mod _ (hashes : K → ℕ → Type 0) where
+    pub ready_sound : IsEquivalence eq → hashes key hash → Sound eq hashes list → Ready → Sound eq hashes ready
+    ready_sound laws is_hash sound = go (entry_place (eq key) list) refl
+      where
+        go : (found : Option ℕ) → entry_place (eq key) list ≡ found → ReadyAs found → Sound eq hashes ready
+        go none absent (value, _, facts) =
+            subst (Sound eq hashes) (sym facts.lower.1)
+              (sound_push eq hashes laws list (record { key = key; value = value; hash = hash }) is_hash absent sound)
+        go (some _) _ facts = subst (Sound eq hashes) (sym facts.lower.1) sound
+
+  -- What is lent is the value of that entry.
+  mod _ (after : List (entries-Entry K V)) (entry : entries-Entry K V) (lent : MutValue V)
+      (there : get_elem? ready item ≡ some entry) (was : entry.value ≡ lent.old)
+      (is : after ≡ set ready item (record entry { value = lent.new })) where
+    pub enters : Ready → Enters eq key made (pairs_of list) (pairs_of after) lent
+    enters facts =
+        subst
+          (λ it. elim it [
+            | some i ↦
+                Lift {0, 𝓁}
+                  ((value_of (get_elem? (pairs_of list) i) ≡ some lent.old)
+                  × (pairs_of after ≡ with_value i lent.new (pairs_of list)))
+            | none ↦ made lent.old × Lift {0, 𝓁} (pairs_of after ≡ pairs_of list ++ [ (key, lent.new) ])
+          ])
+          (sym (place_keys (eq key) list)) (go (entry_place (eq key) list) facts)
+      where
+        go : (found : Option ℕ) → ReadyAs found
+            → elim found [
+              | some i ↦
+                  Lift {0, 𝓁}
+                    ((value_of (get_elem? (pairs_of list) i) ≡ some lent.old)
+                    × (pairs_of after ≡ with_value i lent.new (pairs_of list)))
+              | none ↦ made lent.old × Lift {0, 𝓁} (pairs_of after ≡ pairs_of list ++ [ (key, lent.new) ])
+            ]
+        go (some i) facts =
+            let at : get_elem? list i ≡ some entry =
+              ap (λ it. get_elem? it i) (sym facts.lower.1) ∙ ap (get_elem? ready) (sym facts.lower.0) ∙ there in
+            record {
+              lower =
+                (ap value_of (pair_at list i at) ∙ ap some was,
+                  ap pairs_of
+                    (is ∙ ap (λ it. set it item (record entry { value = lent.new })) facts.lower.1
+                    ∙ ap (λ it. set list it (record entry { value = lent.new })) facts.lower.0)
+                  ∙ pairs_set list i entry lent.new at)
+            }
+        go none (value, is_made, facts) =
+            let new : entries-Entry K V = record { key = key; value = value; hash = hash } in
+            let same : new ≡ entry =
+              same_some
+                (sym (at_end list new) ∙ ap (λ it. get_elem? it (length list)) (sym facts.lower.1)
+                ∙ ap (get_elem? ready) (sym facts.lower.0) ∙ there) in
+            (subst made (ap (λ it. it.value) same ∙ was) is_made,
+              record {
+                lower =
+                  ap pairs_of
+                    (is ∙ ap (λ it. set it item (record entry { value = lent.new })) facts.lower.1
+                    ∙ ap (λ it. set (list ++ [ new ]) it (record entry { value = lent.new })) facts.lower.0
+                    ∙ ap (λ it. set (list ++ [ new ]) (length list) (record it { value = lent.new })) (sym same)
+                    ∙ set_end list new (record new { value = lent.new }))
+                  ∙ map-append pair_of list [ record new { value = lent.new } ];
+              })

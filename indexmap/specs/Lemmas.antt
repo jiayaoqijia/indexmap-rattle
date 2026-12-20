@@ -5,12 +5,15 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front
+from Rattle.indexmap.specs.Items use KeepsItems, added, added_at
 from Rattle.indexmap.specs.Lists use item_at, last, one_on, place, swapped_out, without
-from Rattle.indexmap.specs.Pairs use KeepsKeys, TakesSome, find, inserted, inserted_all, inserted_at, keys, value_of, with_value
+from Rattle.indexmap.specs.Pairs use
+    Enters, KeepsKeys, TakesSome, find, inserted, inserted_all, inserted_at, keys, value_of, with_value
+from RattleOwnership.References use MutValue
 from native.List use drop, get_elem?, length, length-map, set, take
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, map, map-append, ◌++◌, ◌∷◌
-from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Logic use Lift, inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -138,6 +141,25 @@ mod _ {K V : Type 0} where
       → get_elem? (keys after) i ≡ some key
   key_stays before after (more, is) i key there =
       ap (λ it. get_elem? it i) is ∙ at_front (keys before) more i (at_bound (keys before) i there) ∙ there
+
+  -- After `entry` with `or_insert` and the like.
+  pub keeps_entered {𝓁} : (eq : K → K → Bool) (key : K) (made : V → Type 𝓁) (before after : List (K × V))
+      (lent : MutValue V)
+      → Enters eq key made before after lent
+      → KeepsKeys before after
+  keeps_entered eq key made before after lent = go (place (eq key) (keys before))
+    where
+      go : (found : Option ℕ)
+          → elim found [
+            | some i ↦
+                Lift {0, 𝓁} ((value_of (get_elem? before i) ≡ some lent.old) × (after ≡ with_value i lent.new before))
+            | none ↦ made lent.old × Lift {0, 𝓁} (after ≡ before ++ [ (key, lent.new) ])
+          ]
+          → KeepsKeys before after
+      go (some i) facts =
+          ([], ap keys facts.lower.1 ∙ keys_stay i lent.new before ∙ sym (append-nil (keys before)))
+      go none (_, is) =
+          ([ key ], ap keys is.lower ∙ map-append (λ (it : K × V). it.0) before [ (key, lent.new) ])
 
   at_with_value : (i : ℕ) (value : V) (pairs : List (K × V)) (pair : K × V) → get_elem? pairs i ≡ some pair
       → get_elem? (with_value i value pairs) i ≡ some (pair.0, value)
@@ -329,3 +351,36 @@ mod _ {K V : Type 0} where
             let there = placed (eq key) (keys pairs) i is in
             each_changed i pairs each
               (λ stored at. subst (λ it. P (it, value)) (same_some (sym there.1 ∙ at)) (equal there.0 there.2))
+
+-- ---- A set
+
+mod _ {T : Type 0} (eq : T → T → Bool) (item : T) where
+  -- `insert` keeps the index of every item.
+  pub keeps_added : (before now : List T) → KeepsItems before now → KeepsItems before (added eq item now)
+  keeps_added before now (more, is) = go (place (eq item) now)
+    where
+      go : (found : Option ℕ) → KeepsItems before (elim found [ some _ ↦ now | none ↦ now ++ [ item ] ])
+      go (some _) = (more, is)
+      go none = (more ++ [ item ], ap (λ it. it ++ [ item ]) is ∙ append_assoc before more [ item ])
+
+  -- The index that `insert_full` gives is that of the item.
+  pub stored_there : (items : List T) → eq item item ≡ true
+      → (stored : T) × (get_elem? (added eq item items) (added_at eq item items) ≡ some stored)
+        × (eq item stored ≡ true)
+  stored_there items itself = go (place (eq item) items) refl
+    where
+      go : (found : Option ℕ) → place (eq item) items ≡ found
+          → (stored : T)
+          × (get_elem? (elim found [ some _ ↦ items | none ↦ items ++ [ item ] ])
+              (elim found [ some i ↦ i | none ↦ length items ])
+            ≡ some stored)
+          × (eq item stored ≡ true)
+      go (some i) is = placed (eq item) items i is
+      go none _ = (item, at_end items item, itself)
+
+-- What had an index before has it still.
+pub item_stays : {T : Type 0} (before after : List T) → KeepsItems before after → (i : ℕ) (item : T)
+    → get_elem? before i ≡ some item
+    → get_elem? after i ≡ some item
+item_stays before after (more, is) i item there =
+    ap (λ it. get_elem? it i) is ∙ at_front before more i (at_bound before i there) ∙ there

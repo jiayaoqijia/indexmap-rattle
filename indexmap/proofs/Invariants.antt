@@ -8,7 +8,7 @@ from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, 
 use Rattle.indexmap.crate.given {𝓁} as asked_for
 from Rattle.indexmap.crate.proofs.Probing use Passed, filed_same
 from Rattle.indexmap.crate.proofs.Closing use closing
-from Rattle.indexmap.specs use TakesSome, against, hashes_of, inserted_all
+from Rattle.indexmap.specs use AddsSome, TakesSome, added_all, against, hashes_of, inserted_all
 from Rattle.indexmap.specs.Table use Files, Holds, IsPower, IsVacant, Leads, code, empties, empty, gap, spot
 from native.List use length, take
 from std.List use []
@@ -95,4 +95,17 @@ abbrev pub building-impl-Extend-K-V-for-IndexMap-K-V-S-extend :
     (g : _) → asked_for.building-impl-Extend-K-V-for-IndexMap-K-V-S-extend-given g
 building-impl-Extend-K-V-for-IndexMap-K-V-S-extend g = record {
   loop-key = λ now. TakesSome g.K-PartialEq.eq now.args.self.old now.self.old;
+}
+
+abbrev pub set-impl-From-T-N-for-IndexSet-T-from :
+    (g : _) → asked_for.set-impl-From-T-N-for-IndexSet-T-from-given g
+set-impl-From-T-N-for-IndexSet-T-from g = record {
+  loop-item = λ now.
+      let eq = g.T-PartialEq.eq in added_all eq now.item-iterator now.set ≡ added_all eq now.args.items [];
+}
+
+abbrev pub set-impl-Extend-T-for-IndexSet-T-S-extend :
+    (g : _) → asked_for.set-impl-Extend-T-for-IndexSet-T-S-extend-given g
+set-impl-Extend-T-for-IndexSet-T-S-extend g = record {
+  loop-item = λ now. AddsSome g.T-PartialEq.eq now.args.self.old now.self.old;
 }
