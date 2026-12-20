@@ -1,0 +1,492 @@
+// Copyright 2026 The indexmap-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The map.
+
+ghost { from native.List use get_elem? };
+
+use crate::SteadyHasher;
+use crate::entries::{Entries, Entry};
+use std::collections::{HashKey, HashQuery};
+use std::hash::{FoldState, Hash, hash_with};
+use std::marker::Model;
+
+/// A hash map that keeps its pairs in the order in which their keys came in. Each pair has an index, from 0 up.
+///
+/// A contract sees the list of the pairs.
+#[keyed_by(Hash, SteadyHasher)]
+#[derive(Drop)]
+pub struct IndexMap<K: Hash, V, S: SteadyHasher = FoldState> {
+    entries: Entries<K, V>,
+    hasher: S,
+
+    ghost sound: {
+        specs.Sound K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) entries.list
+    },
+}
+
+impl<K: Hash, V, S: SteadyHasher> Model for IndexMap<K, V, S> {
+    ghost Value = { List (K × V) };
+    ghost IndexMap = { λ entries hasher. specs.pairs_of entries.list };
+}
+
+impl<K: Hash, V> IndexMap<K, V> {
+    pub fn new() -> IndexMap<K, V>
+        ensures { result ≡ [] }
+    {
+        IndexMap::with_hasher(FoldState)
+    }
+
+    /// It has room for this many pairs.
+    pub fn with_capacity(capacity: usize) -> IndexMap<K, V>
+        ensures { result ≡ [] }
+    {
+        IndexMap::with_capacity_and_hasher(capacity, FoldState)
+    }
+}
+
+impl<K: Hash, V, S: SteadyHasher> IndexMap<K, V, S> {
+    pub fn with_hasher(hasher: S) -> IndexMap<K, V, S>
+        ensures { result ≡ [] }
+    {
+        IndexMap { entries: Entries::new(), hasher }
+    }
+
+    pub fn with_capacity_and_hasher(capacity: usize, hasher: S) -> IndexMap<K, V, S>
+        ensures { result ≡ [] }
+    {
+        IndexMap { entries: Entries::with_capacity(capacity), hasher }
+    }
+
+    /// Makes room for this many more pairs.
+    pub fn reserve(&mut self, additional: usize)
+        ensures { self.new ≡ self.old }
+    {
+        self.entries.reserve(additional);
+    }
+
+    /// It does nothing, and says what holds of all maps: no two keys are equal.
+    #[inline(always)]
+    pub fn laws(&self)
+        ensures { specs.Apart K-PartialEq.eq (specs.keys self.now) }
+    {
+        self.entries.list();
+    }
+
+    #[inline(always)]
+    pub(crate) fn entries(&self) -> &[Entry<K, V>]
+        ensures { specs.pairs_of result.now ≡ self.now }
+    {
+        self.entries.list()
+    }
+
+    #[inline]
+    pub(crate) fn into_entries(self) -> Vec<Entry<K, V>>
+    where
+        S: Drop,
+        ensures { specs.pairs_of result ≡ self }
+    {
+        self.entries.into_list()
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now }
+    {
+        self.entries.list().len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true ↔ (self.now ≡ []) }
+    {
+        self.len() == 0
+    }
+
+    /// Sets the value of a key, and gives the old one. A new key goes to the end.
+    #[inline]
+    pub fn insert(&mut self, key: K, value: V) -> Option<V>
+    where
+        K: Drop,
+        ensures { result ≡ specs.value_of (specs.find (K-PartialEq.eq key) self.old) }
+        ensures after { self.new ≡ specs.inserted K-PartialEq.eq key value self.old }
+    {
+        self.insert_full(key, value).1
+    }
+
+    /// As `insert`, and it gives the key's index too.
+    #[inline]
+    pub fn insert_full(&mut self, key: K, value: V) -> (usize, Option<V>)
+    where
+        K: Drop,
+        ensures {
+            result
+            ≡ (specs.inserted_at K-PartialEq.eq key self.old, specs.value_of (specs.find (K-PartialEq.eq key) self.old))
+        }
+        ensures after { self.new ≡ specs.inserted K-PartialEq.eq key value self.old }
+    {
+        let hash = hash_with(&self.hasher, &key);
+        self.entries.insert(key, value, hash)
+    }
+
+    #[inline]
+    pub fn get_full<Q: HashQuery>(&self, key: Q) -> Option<(usize, &K, &V)>
+    where
+        K: HashKey<Q>,
+        ensures {
+            specs.seen_full result ≡ specs.find_full (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.now
+        }
+    {
+        match locate(&self.entries, &self.hasher, key) {
+            Some((item, _)) => {
+                let (key, value) = self.entries.pair(item);
+                Some((item, key, value))
+            }
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub fn get_key_value<Q: HashQuery>(&self, key: Q) -> Option<(&K, &V)>
+    where
+        K: HashKey<Q>,
+        ensures { specs.seen result ≡ specs.find (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.now }
+    {
+        match self.get_full(key) {
+            Some((_, key, value)) => Some((key, value)),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub fn get<Q: HashQuery>(&self, key: Q) -> Option<&V>
+    where
+        K: HashKey<Q>,
+        ensures {
+            elim result [ Some value ↦ Some value.now | None ↦ None ]
+            ≡ specs.value_of (specs.find (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.now)
+        }
+    {
+        match self.get_full(key) {
+            Some((_, _, value)) => Some(value),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub fn get_index_of<Q: HashQuery>(&self, key: Q) -> Option<usize>
+    where
+        K: HashKey<Q>,
+        ensures { result ≡ specs.place (specs.against Q-PartialEq.eq K-Borrow.borrowed key) (specs.keys self.now) }
+    {
+        match locate(&self.entries, &self.hasher, key) {
+            Some((item, _)) => Some(item),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub fn contains_key<Q: HashQuery>(&self, key: Q) -> bool
+    where
+        K: HashKey<Q>,
+        ensures {
+            result
+            ≡ specs.is_some (specs.place (specs.against Q-PartialEq.eq K-Borrow.borrowed key) (specs.keys self.now))
+        }
+    {
+        self.get_index_of(key).is_some()
+    }
+
+    /// The pair of a key, whose value can be changed.
+    #[inline]
+    pub fn get_full_mut<Q: HashQuery>(&mut self, key: Q) -> Option<(usize, &K, &mut V)>
+    where
+        K: HashKey<Q>,
+        ensures {
+            let test = specs.against Q-PartialEq.eq K-Borrow.borrowed key in
+            elim result [
+              | Some it ↦
+                  (specs.place test (specs.keys self.old) ≡ Some it.0)
+                  × (get_elem? self.old it.0 ≡ Some (it.1.now, it.2.old))
+                  × (self.new ≡ specs.with_value it.0 it.2.new self.old)
+              | None ↦ (specs.place test (specs.keys self.old) ≡ None) × (self.new ≡ self.old)
+            ]
+        }
+    {
+        match locate(&self.entries, &self.hasher, key) {
+            Some((item, _)) => {
+                let (key, value) = self.entries.pair_mut(item);
+                Some((item, key, value))
+            }
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub fn get_mut<Q: HashQuery>(&mut self, key: Q) -> Option<&mut V>
+    where
+        K: HashKey<Q>,
+        ensures {
+            let test = specs.against Q-PartialEq.eq K-Borrow.borrowed key in
+            elim result [
+              | Some value ↦
+                  (i : ℕ) × (stored : K)
+                  × (specs.place test (specs.keys self.old) ≡ Some i)
+                  × (get_elem? self.old i ≡ Some (stored, value.old))
+                  × (self.new ≡ specs.with_value i value.new self.old)
+              | None ↦ (specs.place test (specs.keys self.old) ≡ None) × (self.new ≡ self.old)
+            ]
+        }
+    {
+        match self.get_full_mut(key) {
+            Some((_, _, value)) => Some(value),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub fn get_index(&self, index: usize) -> Option<(&K, &V)>
+        ensures { specs.seen result ≡ get_elem? self.now index }
+    {
+        if index < self.entries.list().len() {
+            Some(self.entries.pair(index))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn get_index_mut(&mut self, index: usize) -> Option<(&K, &mut V)>
+        ensures {
+            elim result [
+              | Some pair ↦
+                  (get_elem? self.old index ≡ Some (pair.0.now, pair.1.old))
+                  × (self.new ≡ specs.with_value index pair.1.new self.old)
+              | None ↦ (length self.old ≤ index) × (self.new ≡ self.old)
+            ]
+        }
+    {
+        if index < self.entries.list().len() {
+            Some(self.entries.pair_mut(index))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn first(&self) -> Option<(&K, &V)>
+        ensures { specs.seen result ≡ get_elem? self.now 0 }
+    {
+        self.get_index(0)
+    }
+
+    #[inline]
+    pub fn last(&self) -> Option<(&K, &V)>
+        ensures { specs.seen result ≡ specs.last self.now }
+    {
+        self.get_index(self.len().saturating_sub(1))
+    }
+
+    /// Takes a pair out, and the last one takes its place. It gives the index, the key and the value.
+    #[inline]
+    pub fn swap_remove_full<Q: HashQuery>(&mut self, key: Q) -> Option<(usize, K, V)>
+    where
+        K: HashKey<Q>,
+        ensures { result ≡ specs.find_full (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old }
+        ensures after {
+            self.new
+            ≡ specs.change
+              (specs.place (specs.against Q-PartialEq.eq K-Borrow.borrowed key) (specs.keys self.old))
+              specs.swapped_out self.old
+        }
+    {
+        match locate(&self.entries, &self.hasher, key) {
+            Some((item, at)) => {
+                let Entry { key, value, hash: _ } = self.entries.swap_out(item, at);
+                Some((item, key, value))
+            }
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub fn swap_remove_entry<Q: HashQuery>(&mut self, key: Q) -> Option<(K, V)>
+    where
+        K: HashKey<Q>,
+        ensures { result ≡ specs.find (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old }
+        ensures after {
+            self.new
+            ≡ specs.change
+              (specs.place (specs.against Q-PartialEq.eq K-Borrow.borrowed key) (specs.keys self.old))
+              specs.swapped_out self.old
+        }
+    {
+        match self.swap_remove_full(key) {
+            Some((_, key, value)) => Some((key, value)),
+            None => None,
+        }
+    }
+
+    #[inline]
+    pub fn swap_remove<Q: HashQuery>(&mut self, key: Q) -> Option<V>
+    where
+        K: HashKey<Q> + Drop,
+        ensures {
+            result ≡ specs.value_of (specs.find (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old)
+        }
+        ensures after {
+            self.new
+            ≡ specs.change
+              (specs.place (specs.against Q-PartialEq.eq K-Borrow.borrowed key) (specs.keys self.old))
+              specs.swapped_out self.old
+        }
+    {
+        match self.swap_remove_full(key) {
+            Some((_, _, value)) => Some(value),
+            None => None,
+        }
+    }
+
+    /// Takes a pair out, and the later ones move down. Its time grows with their number.
+    pub fn shift_remove_full<Q: HashQuery>(&mut self, key: Q) -> Option<(usize, K, V)>
+    where
+        K: HashKey<Q>,
+        ensures { result ≡ specs.find_full (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old }
+        ensures after {
+            self.new
+            ≡ specs.change
+              (specs.place (specs.against Q-PartialEq.eq K-Borrow.borrowed key) (specs.keys self.old))
+              specs.without self.old
+        }
+    {
+        match locate(&self.entries, &self.hasher, key) {
+            Some((item, at)) => {
+                let Entry { key, value, hash: _ } = self.entries.shift_out(item, at);
+                Some((item, key, value))
+            }
+            None => None,
+        }
+    }
+
+    pub fn shift_remove_entry<Q: HashQuery>(&mut self, key: Q) -> Option<(K, V)>
+    where
+        K: HashKey<Q>,
+        ensures { result ≡ specs.find (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old }
+        ensures after {
+            self.new
+            ≡ specs.change
+              (specs.place (specs.against Q-PartialEq.eq K-Borrow.borrowed key) (specs.keys self.old))
+              specs.without self.old
+        }
+    {
+        match self.shift_remove_full(key) {
+            Some((_, key, value)) => Some((key, value)),
+            None => None,
+        }
+    }
+
+    pub fn shift_remove<Q: HashQuery>(&mut self, key: Q) -> Option<V>
+    where
+        K: HashKey<Q> + Drop,
+        ensures {
+            result ≡ specs.value_of (specs.find (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old)
+        }
+        ensures after {
+            self.new
+            ≡ specs.change
+              (specs.place (specs.against Q-PartialEq.eq K-Borrow.borrowed key) (specs.keys self.old))
+              specs.without self.old
+        }
+    {
+        match self.shift_remove_full(key) {
+            Some((_, _, value)) => Some(value),
+            None => None,
+        }
+    }
+
+    /// Takes the pair with this index out, and the last one takes its place.
+    #[inline]
+    pub fn swap_remove_index(&mut self, index: usize) -> Option<(K, V)>
+        ensures { result ≡ get_elem? self.old index }
+        ensures after { self.new ≡ cond (ltb index (length self.old)) (specs.swapped_out index self.old) self.old }
+    {
+        if index < self.entries.list().len() {
+            let at = self.entries.slot_of(index);
+            let Entry { key, value, hash: _ } = self.entries.swap_out(index, at);
+            Some((key, value))
+        } else {
+            None
+        }
+    }
+
+    /// Takes the pair with this index out, and the later ones move down.
+    pub fn shift_remove_index(&mut self, index: usize) -> Option<(K, V)>
+        ensures { result ≡ get_elem? self.old index }
+        ensures after { self.new ≡ cond (ltb index (length self.old)) (specs.without index self.old) self.old }
+    {
+        if index < self.entries.list().len() {
+            let at = self.entries.slot_of(index);
+            let Entry { key, value, hash: _ } = self.entries.shift_out(index, at);
+            Some((key, value))
+        } else {
+            None
+        }
+    }
+
+    /// Takes the last pair out.
+    #[inline]
+    pub fn pop(&mut self) -> Option<(K, V)>
+        ensures { result ≡ specs.last self.old }
+        ensures after { self.new ≡ take (length self.old - 1) self.old }
+    {
+        match self.entries.pop() {
+            Some(Entry { key, value, hash: _ }) => Some((key, value)),
+            None => None,
+        }
+    }
+
+    /// Only the first pairs stay.
+    pub fn truncate(&mut self, len: usize)
+    where
+        K: Drop,
+        V: Drop,
+        ensures { self.new ≡ take len self.old }
+    {
+        self.entries.truncate(len);
+    }
+
+    pub fn clear(&mut self)
+    where
+        K: Drop,
+        V: Drop,
+        ensures { self.new ≡ [] }
+    {
+        self.entries.clear();
+    }
+}
+
+/// The index of a key, and the slot that has its number.
+#[inline(always)]
+fn locate<K: Hash, V, S: SteadyHasher, Q: HashQuery>(
+    entries: &Entries<K, V>,
+    hasher: &S,
+    key: Q,
+) -> Option<(usize, usize)>
+where
+    K: HashKey<Q>,
+    requires { specs.Sound K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) entries.now.list }
+    ensures {
+        let list = entries.now.list in
+        let found = specs.place (specs.against Q-PartialEq.eq K-Borrow.borrowed key) (specs.keys (specs.pairs_of list)) in
+        elim result [
+          | Some it ↦ (found ≡ Some it.0) × specs.IsSlotOf it.0 list entries.now.table.slots it.1
+          | None ↦ found ≡ None
+        ]
+    }
+{
+    if entries.list().len() == 0 {
+        return None;
+    }
+    let hash = hash_with(hasher, &key);
+    entries.find(key, hash)
+}

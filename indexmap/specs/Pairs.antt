@@ -1,0 +1,79 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the methods of a map do to its pairs.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.indexmap.specs.Lists use item_at, place
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, length
+from std.Bool use Bool
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+mod _ {K V : Type 0} where
+  abbrev pub keys : List (K × V) → List K
+  keys = map (λ pair. pair.0)
+
+  abbrev pub values : List (K × V) → List V
+  values = map (λ pair. pair.1)
+
+  -- The pair whose key passes the test. The keys of a map differ, so at most one does.
+  abbrev pub find : (test : K → Bool) → List (K × V) → Option (K × V)
+  find test pairs = item_at (place test (keys pairs)) pairs
+
+  abbrev pub full : Option ℕ → List (K × V) → Option (ℕ × K × V)
+  full none _ = none
+  full (some i) pairs = elim (get_elem? pairs i) [ some pair ↦ some (i, pair.0, pair.1) | none ↦ none ]
+
+  -- The same with its index.
+  abbrev pub find_full : (test : K → Bool) → List (K × V) → Option (ℕ × K × V)
+  find_full test pairs = full (place test (keys pairs)) pairs
+
+  abbrev pub value_of : Option (K × V) → Option V
+  value_of none = none
+  value_of (some pair) = some pair.1
+
+  abbrev pub seen_pair : RefValue K × RefValue V → K × V
+  seen_pair pair = (pair.0.now, pair.1.now)
+
+  -- What a method gives, as plain values.
+  abbrev pub seen : Option (RefValue K × RefValue V) → Option (K × V)
+  seen none = none
+  seen (some pair) = some (seen_pair pair)
+
+  abbrev pub seen_full : Option (ℕ × RefValue K × RefValue V) → Option (ℕ × K × V)
+  seen_full none = none
+  seen_full (some it) = some (it.0, it.1.now, it.2.now)
+
+  -- The pair with this index gets another value.
+  abbrev pub with_value : (i : ℕ) (value : V) → List (K × V) → List (K × V)
+  with_value _ _ [] = []
+  with_value zero value (pair ∷ rest) = (pair.0, value) ∷ rest
+  with_value (suc i) value (pair ∷ rest) = pair ∷ with_value i value rest
+
+  -- A known key keeps its place, and the map goes on holding the old one. A new one goes to the end.
+  abbrev pub inserted : (eq : K → K → Bool) (key : K) (value : V) → List (K × V) → List (K × V)
+  inserted eq key value pairs =
+      elim (place (eq key) (keys pairs)) [
+        | some i ↦ with_value i value pairs
+        | none ↦ pairs ++ [ (key, value) ]
+      ]
+
+  -- The index of a key after that.
+  abbrev pub inserted_at : (eq : K → K → Bool) (key : K) → List (K × V) → ℕ
+  inserted_at eq key pairs = elim (place (eq key) (keys pairs)) [ some i ↦ i | none ↦ length pairs ]
+
+  -- These pairs one after another.
+  abbrev pub inserted_all : (eq : K → K → Bool) → List (K × V) → (into : List (K × V)) → List (K × V)
+  inserted_all _ [] into = into
+  inserted_all eq (pair ∷ rest) into = inserted_all eq rest (inserted eq pair.0 pair.1 into)
+
+  -- Some pairs came in, one after another.
+  abbrev pub TakesSome : (eq : K → K → Bool) (before after : List (K × V)) → Type 0
+  TakesSome eq before after = (pairs : List (K × V)) × (after ≡ inserted_all eq pairs before)
+
+  -- The keys stay where they are, and new ones may come after them.
+  abbrev pub KeepsKeys : (before after : List (K × V)) → Type 0
+  KeepsKeys before after = (more : List K) × (keys after ≡ keys before ++ more)

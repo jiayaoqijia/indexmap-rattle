@@ -1,0 +1,204 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Each step of a search for a key.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some, same_or_not
+from Rattle.indexmap.crate.proofs.Lists use place_is, place_none
+from Rattle.indexmap.crate.proofs.Slots use code_low, files_same, same_some, some_power
+from Rattle.indexmap.crate.proofs.Walks use code_fits, empty_low, gap_smaller
+from Rattle.indexmap.specs use IsSlotOf, Picks, entry_place, hashes_of
+from Rattle.indexmap.specs.Table use Files, Holds, IsPower, IsRest, IsRing, IsVacant, Leads, code, empty, spot
+from Rattle.indexmap.types use entries-Entry
+from native.List use get_elem?, length
+from native.Nat use mod-add-div', mod-eq_of_lt, mod-lt
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The number in a slot
+
+high_is : (count hash : ℕ) → hash - hash % count ≡ hash / count * count
+high_is count hash =
+    let splits : hash % count + hash / count * count ≡ hash = mod-add-div' hash count in omega only (splits)
+
+pub number_is : (count hash slot rest : ℕ) → IsPower count → count < 2 ^ 64 → hash < 2 ^ 64
+    → IsRest slot (hash - hash % count) rest
+    → rest < count - 1
+    → slot ≡ code count hash rest
+number_is count hash slot rest power small hash_fits is below =
+    let is_high = high_is count hash in
+    let any = some_power count power in
+    let most = code_fits count hash (count - 1) power small hash_fits (omega only (any)) in
+    let cases : (hash - hash % count ≤ slot) ⊎ (slot < hash - hash % count) = omega in
+    elim cases [
+      | inl over ↦ omega only (is.0 over, over, is_high)
+      | inr under ↦ absurd (omega only (is.1 under, under, is_high, most, below))
+    ]
+
+-- An empty slot has no such number.
+pub number_filled : (count hash slot rest : ℕ) → IsPower count → count < 2 ^ 64 → hash < 2 ^ 64
+    → IsRest slot (hash - hash % count) rest
+    → rest < count - 1
+    → slot ≢ empty
+number_filled count hash slot rest power small hash_fits is below is_empty =
+    let low : count - 1 ≡ rest =
+      sym (empty_low count power small)
+      ∙ ap (λ it. it % count) (sym is_empty ∙ number_is count hash slot rest power small hash_fits is below)
+      ∙ code_low count hash rest (omega only (below)) in
+    omega only (low, below)
+
+pub number_of : (count hash item rest : ℕ) → IsRest (code count hash item) (hash - hash % count) rest → rest ≡ item
+number_of count hash item rest is =
+    let is_high = high_is count hash in omega only (is.0 (omega only (is_high)), is_high)
+
+-- ---- Entries that are the same but for their keys and values
+
+pub same_hashes : {M K V K' V' : Type 0} (one : M → entries-Entry K V) (other : M → entries-Entry K' V')
+    → ((m : M) → (one m).hash ≡ (other m).hash)
+    → (list : List M) (i : ℕ) → hashes_of (map one list) i ≡ hashes_of (map other list) i
+same_hashes _ _ _ [] _ = refl
+same_hashes one other each (m ∷ rest) zero = ap some (each m)
+same_hashes one other each (m ∷ rest) (suc i) = same_hashes one other each rest i
+
+pub filed_same : {M K V K' V' : Type 0} (one : M → entries-Entry K V) (other : M → entries-Entry K' V')
+    → ((m : M) → (one m).hash ≡ (other m).hash)
+    → (list : List M) (slots : List ℕ) → Files (hashes_of (map one list)) slots
+    → Files (hashes_of (map other list)) slots
+filed_same one other each list slots =
+    files_same (hashes_of (map one list)) (hashes_of (map other list)) (same_hashes one other each list)
+
+-- ---- What a search has seen
+
+mod _ {K V : Type 0} (test : K → Bool) (hash : ℕ) (entries : List (entries-Entry K V)) (slots : List ℕ) where
+  -- Not the number of an entry whose key passes.
+  abbrev pub IsOther : (slot : ℕ) → Type 0
+  IsOther slot =
+      (item : ℕ) (entry : entries-Entry K V) → get_elem? entries item ≡ some entry → test entry.key ≡ true
+      → slot ≢ code (length slots) hash item
+
+  abbrev pub Passed : (steps : ℕ) → Type 0
+  Passed steps =
+      (step : ℕ) → step < steps → (slot : ℕ) → Holds slots (spot (length slots) hash step) slot
+      → (slot ≢ empty) × IsOther slot
+
+  pub none_passed : Passed 0
+  none_passed _ below = absurd (omega only (below))
+
+  pub passed_on : (steps at slot : ℕ) → Passed steps → at ≡ spot (length slots) hash steps → Holds slots at slot
+      → slot ≢ empty
+      → IsOther slot
+      → Passed (suc steps)
+  passed_on steps at slot passed here there filled other step below found is =
+      elim (same_or_not step steps) [
+        | inl same ↦
+            let both : slot ≡ found =
+              same_some
+                (sym there ∙ ap (get_elem? slots) (here ∙ ap (spot (length slots) hash) (sym same)) ∙ is) in
+            subst (λ it. (it ≢ empty) × IsOther it) both (filled, other)
+        | inr before ↦ passed step (omega only (below, before)) found is
+      ]
+
+  pub passed_leads : (steps : ℕ) → Passed steps → Leads (length slots) slots hash steps
+  passed_leads steps passed step below there = (passed step below empty there).0 refl
+
+  mod _ (ring : IsRing slots) (small : length slots < 2 ^ 64) (files : Files (hashes_of entries) slots)
+      (hash_fits : hash < 2 ^ 64) (picks : Picks test hash entries) where
+    ends : empty % length slots ≡ length slots - 1
+    ends = empty_low (length slots) ring.power small
+
+    hash_at : (item : ℕ) (entry : entries-Entry K V) → get_elem? entries item ≡ some entry
+        → hashes_of entries item ≡ some entry.hash
+    hash_at item entry is = ap (λ it. elim it [ some entry ↦ some entry.hash | none ↦ none ]) is
+
+    entry_for : (item hash : ℕ) → hashes_of entries item ≡ some hash
+        → (entry : entries-Entry K V) × (get_elem? entries item ≡ some entry) × (entry.hash ≡ hash)
+    entry_for item hash is = go (get_elem? entries item) refl is
+      where
+        go : (found : Option (entries-Entry K V)) → get_elem? entries item ≡ found
+            → elim found [ some entry ↦ some entry.hash | none ↦ none ] ≡ some hash
+            → (entry : entries-Entry K V) × (get_elem? entries item ≡ some entry) × (entry.hash ≡ hash)
+        go none _ is = absurd (cc only (is))
+        go (some entry) found is = (entry, found, same_some is)
+
+    fits : (item : ℕ) (entry : entries-Entry K V) → get_elem? entries item ≡ some entry → suc item < length slots
+    fits item entry is = files.below item entry.hash (hash_at item entry is)
+
+    -- A slot with the high bits of this hash has the number of an entry.
+    pub has_entry : (at slot rest : ℕ) → Holds slots at slot → IsRest slot (hash - hash % length slots) rest
+        → rest < length slots - 1
+        → (entry : entries-Entry K V) × (get_elem? entries rest ≡ some entry)
+          × (slot ≡ code (length slots) entry.hash rest)
+    has_entry at slot rest there is below =
+        let slot_is = number_is (length slots) hash slot rest ring.power small hash_fits is below in
+        let low : slot % length slots ≡ rest =
+          ap (λ it. it % length slots) slot_is ∙ code_low (length slots) hash rest (omega only (below)) in
+        let found = files.only at slot there (λ last. omega only (below, low, last)) in
+        let entry = entry_for rest found.0 (ap (hashes_of entries) (sym low) ∙ found.1) in
+        (entry.0, entry.1,
+          found.2 ∙ ap (code (length slots) found.0) low ∙ ap (λ it. code (length slots) it rest) (sym entry.2))
+
+    pub is_found : (at slot rest : ℕ) (entry : entries-Entry K V) → Holds slots at slot
+        → IsRest slot (hash - hash % length slots) rest
+        → rest < length slots - 1
+        → get_elem? entries rest ≡ some entry
+        → test entry.key ≡ true
+        → (entry_place test entries ≡ some rest) × IsSlotOf rest entries slots at
+    is_found at slot rest entry there is below entry_is passes =
+        let found = has_entry at slot rest there is below in
+        (place_is (λ it. test it.key) entries rest entry entry_is passes
+            (λ j other other_is other_passes. picks.alone j rest other entry other_is entry_is other_passes passes),
+          (found.0, found.1, there ∙ ap some found.2))
+
+    -- The entry has another key, or the slot has other high bits.
+    pub is_other : (slot rest : ℕ) → IsRest slot (hash - hash % length slots) rest
+        → ((entry : entries-Entry K V) × (get_elem? entries rest ≡ some entry) × (test entry.key ≡ false))
+          ⊎ (length slots - 1 ≤ rest)
+        → IsOther slot
+    is_other slot rest is way item entry entry_is passes same =
+        let rest_is = number_of (length slots) hash item rest
+          (subst (λ it. IsRest it (hash - hash % length slots) rest) same is) in
+        elim way [
+          | inl (other, other_is, fails) ↦
+              let both : other ≡ entry = same_some (sym other_is ∙ ap (get_elem? entries) rest_is ∙ entry_is) in
+              absurd (cc only (sym fails ∙ ap (λ it. test it.key) both ∙ passes))
+          | inr past ↦ omega only (past, rest_is, fits item entry entry_is)
+        ]
+
+    -- A search that comes to an empty slot has seen all that it can find.
+    pub nothing : (steps at : ℕ) → Passed steps → at ≡ spot (length slots) hash steps → Holds slots at empty
+        → entry_place test entries ≡ none
+    nothing steps at passed here there =
+        place_none (λ it. test it.key) entries λ item entry is passes.
+          let hash_is = picks.hashed item entry is passes in
+          let found = files.reach item hash (hash_at item entry is ∙ ap some hash_is) in
+          let there_is : Holds slots (spot (length slots) hash steps) empty =
+            ap (get_elem? slots) (sym here) ∙ there in
+          let cases : (steps < found.0) ⊎ (steps ≡ found.0) ⊎ (found.0 < steps) = omega in
+          elim cases [
+            | inl before ↦ found.2 steps before there_is
+            | inr (inl same) ↦
+                let is_empty : empty ≡ code (length slots) hash item =
+                  same_some (sym there_is ∙ ap (λ it. get_elem? slots (spot (length slots) hash it)) same ∙ found.1) in
+                let low : length slots - 1 ≡ item =
+                  sym ends ∙ ap (λ it. it % length slots) is_empty
+                  ∙ code_low (length slots) hash item (omega only (fits item entry is)) in
+                omega only (low, fits item entry is)
+            | inr (inr after) ↦
+                (passed found.0 after (code (length slots) hash item) found.1).1 item entry is passes refl
+          ]
+
+    pub is_vacant : (steps at slot : ℕ) → Passed steps → at ≡ spot (length slots) hash steps → Holds slots at slot
+        → (slot ≡ empty) ⊎ (slot ≡ length slots - 1)
+        → IsVacant slots hash at
+    is_vacant steps at slot passed here there way =
+        (slot, there,
+          elim way [
+            | inl is ↦ ap (λ it. it % length slots) is ∙ ends
+            | inr is ↦
+                ap (λ it. it % length slots) is ∙ mod-eq_of_lt (omega only (some_power (length slots) ring.power))
+          ],
+          steps, here, passed_leads steps passed)

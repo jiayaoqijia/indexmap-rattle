@@ -1,0 +1,70 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the methods do to a list. It has the pairs of a map or the items of a set, in order.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌
+from native.List use drop, get_elem?, length, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub one_on : Option ℕ → Option ℕ
+one_on none = none
+one_on (some i) = some (suc i)
+
+mod _ {A : Type 0} where
+  abbrev pub is_some : Option A → Bool
+  is_some none = false
+  is_some (some _) = true
+
+  -- The index of the first element that passes the test.
+  abbrev pub place : (test : A → Bool) → List A → Option ℕ
+  place _ [] = none
+  place test (x ∷ rest) = cond (test x) (some 0) (one_on (place test rest))
+
+  -- No two elements are equal.
+  abbrev pub Apart : (eq : A → A → Bool) → List A → Type 0
+  Apart eq list =
+      (i j : ℕ) (x y : A) → get_elem? list i ≡ some x → get_elem? list j ≡ some y → eq x y ≡ true → i ≡ j
+
+  -- The element with this index, if there is an index.
+  abbrev pub item_at : Option ℕ → List A → Option A
+  item_at none _ = none
+  item_at (some i) list = get_elem? list i
+
+  abbrev pub last : List A → Option A
+  last list = get_elem? list (length list - 1)
+
+  -- The element goes, and the later ones move down.
+  abbrev pub without : (i : ℕ) → List A → List A
+  without i list = take i list ++ drop (suc i) list
+
+  -- The element goes, and the last one takes its place.
+  abbrev pub swapped_out : (i : ℕ) → List A → List A
+  swapped_out i list =
+      elim (last list) [ some end ↦ take (length list - 1) (set list i end) | none ↦ [] ]
+
+  -- A change at an index, if there is one.
+  abbrev pub change : Option ℕ → (how : ℕ → List A → List A) → List A → List A
+  change none _ list = list
+  change (some i) how list = how i list
+
+  -- The item gets this index, and the later ones move up.
+  abbrev pub with_item : (i : ℕ) → A → List A → List A
+  with_item i item list = take i list ++ item ∷ drop i list
+
+  -- Two items change places.
+  abbrev pub exchanged : (one other : ℕ) → List A → List A
+  exchanged one other list =
+      elim (get_elem? list one) [
+        | some first ↦
+            elim (get_elem? list other) [ some second ↦ set (set list one second) other first | none ↦ list ]
+        | none ↦ list
+      ]
+
+  -- The item with the index `from` gets the index `to`, and those between move by 1.
+  abbrev pub moved : (from to : ℕ) → List A → List A
+  moved from to list =
+      elim (get_elem? list from) [ some item ↦ with_item to item (without from list) | none ↦ list ]

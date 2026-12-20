@@ -1,0 +1,47 @@
+// Copyright 2026 The indexmap-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A bad hasher. It keeps 2 bits of the last bytes that it was given, and makes them the highest bits of the hash, so
+//! that every search starts at the same slot.
+
+use indexmap::SteadyHasher;
+use std::hash::{BuildHasher, Hasher};
+
+#[derive(Clone, Copy, Default)]
+pub struct Crowded;
+
+#[derive(Drop)]
+#[total]
+pub struct Crowd {
+    last: u8,
+}
+
+impl Hasher for Crowd {
+    ghost state = { λ it. specs.crowd it.last };
+    ghost digest = { specs.digest };
+
+    #[total]
+    fn finish(&self) -> u64 {
+        ((self.last % 4) as u64) * (1 << 62) + 5
+    }
+
+    #[total]
+    fn write(&mut self, bytes: &[u8]) {
+        if bytes.len() > 0 {
+            self.last = bytes[0];
+        }
+    }
+}
+
+impl BuildHasher for Crowded {
+    type Hasher = Crowd;
+
+    ghost starts = { specs.Starts };
+
+    #[total]
+    fn build_hasher(&self) -> Crowd {
+        Crowd { last: 0 }
+    }
+}
+
+impl SteadyHasher for Crowded {}

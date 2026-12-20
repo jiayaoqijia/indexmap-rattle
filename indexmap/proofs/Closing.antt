@@ -1,0 +1,215 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the numbers in the table are while entries change places.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_bound, at_end, at_front, at_set_other, at_set_same, at_take, same_or_not
+from Rattle.indexmap.crate.proofs.Lists use first_at, first_past, swapped_is, without_after, without_before
+from Rattle.indexmap.crate.proofs.Slots use beside_it, with_it, without_it
+from Rattle.indexmap.specs use hashes_of, last, swapped_out, without
+from Rattle.indexmap.specs.Table use Hashes, with_at
+from Rattle.indexmap.types use entries-Entry
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, get_elem?-eq-none, length, length-append, length-set, length-take, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The entry `gone` went. The later ones before `next` have moved down by 1 already.
+abbrev pub closing : (gone next : ℕ) → Hashes → Hashes
+closing gone next hashes i =
+    cond (ltb i gone) (hashes i) (cond (ltb (suc i) next) (hashes (suc i)) (cond (eqb (suc i) next) none (hashes i)))
+
+pub gone_is : (hashes : Hashes) (item i : ℕ) → i ≡ item → with_at item none hashes i ≡ none
+gone_is hashes item i same = grind only (same)
+
+mod _ (gone next : ℕ) (hashes : Hashes) (i : ℕ) where
+  pub closing_before : i < gone → closing gone next hashes i ≡ hashes i
+  closing_before below = grind only (below)
+
+  pub closing_moved : gone ≤ i → suc i < next → closing gone next hashes i ≡ hashes (suc i)
+  closing_moved past below = grind only (past, below)
+
+  pub closing_gap : gone ≤ i → suc i ≡ next → closing gone next hashes i ≡ none
+  closing_gap past same = grind only (past, same)
+
+  pub closing_after : gone < next → next ≤ i → closing gone next hashes i ≡ hashes i
+  closing_after gap past = grind only (gap, past)
+
+-- At first only the entry itself is missing.
+pub closing_starts : (gone : ℕ) (hashes : Hashes) (i : ℕ) → with_at gone none hashes i ≡ closing gone (suc gone) hashes i
+closing_starts gone hashes i =
+    let cases : (i < gone) ⊎ (i ≡ gone) ⊎ (gone < i) = omega in
+    elim cases [
+      | inl before ↦
+          without_it hashes gone i (λ same. omega only (before, same)) ∙ sym (closing_before gone (suc gone) hashes i before)
+      | inr (inl same) ↦
+          gone_is hashes gone i same
+          ∙ sym (closing_gap gone (suc gone) hashes i (omega only (same)) (omega only (same)))
+      | inr (inr after) ↦
+          without_it hashes gone i (λ same. omega only (after, same))
+          ∙ sym (closing_after gone (suc gone) hashes i (omega) (omega only (after)))
+    ]
+
+-- The number of entry `next` becomes 1 less.
+pub closing_goes_on : (gone next hash : ℕ) (hashes : Hashes) → gone < next → hashes next ≡ some hash
+    → (i : ℕ)
+    → with_at (next - 1) (some hash) (with_at next none (closing gone next hashes)) i ≡ closing gone (suc next) hashes i
+closing_goes_on gone next hash hashes gap is i =
+    let cases : (i < gone) ⊎ ((gone ≤ i) × (suc i < next)) ⊎ ((gone ≤ i) × (suc i ≡ next)) ⊎ (i ≡ next) ⊎ (next < i) =
+      omega in
+    elim cases [
+      | inl before ↦
+          apart (omega only (before, gap)) (omega only (before, gap)) ∙ closing_before gone next hashes i before
+          ∙ sym (closing_before gone (suc next) hashes i before)
+      | inr (inl (past, below)) ↦
+          apart (omega only (below)) (omega only (below)) ∙ closing_moved gone next hashes i past below
+          ∙ sym (closing_moved gone (suc next) hashes i past (omega only (below)))
+      | inr (inr (inl (past, same))) ↦
+          with_it (with_at next none (closing gone next hashes)) (next - 1) hash i (omega only (same))
+          ∙ sym is ∙ ap hashes (sym same)
+          ∙ sym (closing_moved gone (suc next) hashes i past (omega only (same)))
+      | inr (inr (inr (inl same))) ↦
+          beside_it (with_at next none (closing gone next hashes)) (next - 1) hash i
+            (λ it. omega only (it, same, gap))
+          ∙ gone_is (closing gone next hashes) next i same
+          ∙ sym (closing_gap gone (suc next) hashes i (omega only (gap, same)) (omega only (same)))
+      | inr (inr (inr (inr after))) ↦
+          apart (omega only (after)) (omega only (after)) ∙ closing_after gone next hashes i gap (omega only (after))
+          ∙ sym (closing_after gone (suc next) hashes i (omega only (gap)) (omega only (after)))
+    ]
+  where
+    apart : i ≢ next - 1 → i ≢ next
+        → with_at (next - 1) (some hash) (with_at next none (closing gone next hashes)) i ≡ closing gone next hashes i
+    apart one other =
+        beside_it (with_at next none (closing gone next hashes)) (next - 1) hash i one
+        ∙ without_it (closing gone next hashes) next i other
+
+mod _ {K V : Type 0} where
+  abbrev pub hash_in : Option (entries-Entry K V) → Option ℕ
+  hash_in found = elim found [ some entry ↦ some entry.hash | none ↦ none ]
+
+  pub hash_at : (list : List (entries-Entry K V)) (i : ℕ) {entry : entries-Entry K V} → get_elem? list i ≡ some entry
+      → hashes_of list i ≡ some entry.hash
+  hash_at list i is = ap hash_in is
+
+  pub no_hash : (list : List (entries-Entry K V)) (i : ℕ) → length list ≤ i → hashes_of list i ≡ none
+  no_hash list i past = ap hash_in (get_elem?-eq-none list past)
+
+  pub closing_ends : (list : List (entries-Entry K V)) (gone next : ℕ) → gone < next → next ≡ length list
+      → (i : ℕ) → closing gone next (hashes_of list) i ≡ hashes_of (without gone list) i
+  closing_ends list gone next gap is i =
+      let cases : (i < gone) ⊎ ((gone ≤ i) × (suc i < next)) ⊎ ((gone ≤ i) × (suc i ≡ next)) ⊎ (next ≤ i) = omega in
+      let after : gone ≤ i → hashes_of (without gone list) i ≡ hashes_of list (suc i) =
+        λ past. ap hash_in (without_after list gone i past) in
+      elim cases [
+        | inl before ↦
+            closing_before gone next (hashes_of list) i before ∙ sym (ap hash_in (without_before list gone i before))
+        | inr (inl (past, below)) ↦ closing_moved gone next (hashes_of list) i past below ∙ sym (after past)
+        | inr (inr (inl (past, same))) ↦
+            closing_gap gone next (hashes_of list) i past same
+            ∙ sym (after past ∙ no_hash list (suc i) (omega only (same, is)))
+        | inr (inr (inr past)) ↦
+            closing_after gone next (hashes_of list) i gap past ∙ no_hash list i (omega only (past, is))
+            ∙ sym (after (omega only (gap, past)) ∙ no_hash list (suc i) (omega only (past, is)))
+      ]
+
+  pub pop_hashes : (list : List (entries-Entry K V)) (i : ℕ)
+      → with_at (length list - 1) none (hashes_of list) i ≡ hashes_of (take (length list - 1) list) i
+  pop_hashes list i =
+      let cases : (i < length list - 1) ⊎ (i ≡ length list - 1) ⊎ (length list - 1 < i) = omega in
+      elim cases [
+        | inl before ↦
+            without_it (hashes_of list) (length list - 1) i (λ same. omega only (before, same))
+            ∙ sym (ap hash_in (first_at list (length list - 1) i before))
+        | inr (inl same) ↦
+            gone_is (hashes_of list) (length list - 1) i same
+            ∙ sym (ap hash_in (first_past list (length list - 1) i (omega only (same))))
+        | inr (inr after) ↦
+            without_it (hashes_of list) (length list - 1) i (λ same. omega only (after, same))
+            ∙ no_hash list i (omega only (after))
+            ∙ sym (ap hash_in (first_past list (length list - 1) i (omega only (after))))
+      ]
+
+  -- The last entry goes to the place of another.
+  pub swap_hashes : (list : List (entries-Entry K V)) (item : ℕ) (end : entries-Entry K V) → last list ≡ some end
+      → item < length list - 1
+      → (i : ℕ)
+      → with_at item (some end.hash) (with_at (length list - 1) none (with_at item none (hashes_of list))) i
+        ≡ hashes_of (swapped_out item list) i
+  swap_hashes list item end end_is below i =
+      let without_one = with_at item none (hashes_of list) in
+      let without_two = with_at (length list - 1) none without_one in
+      let changed = set list item end in
+      let cases : (i ≡ item) ⊎ ((i ≢ item) × (i < length list - 1)) ⊎ (i ≡ length list - 1) ⊎ (length list - 1 < i) =
+        three i item (length list - 1) in
+      elim cases [
+        | inl same ↦
+            with_it without_two item end.hash i same
+            ∙ sym
+              (after_swap
+              ∙ ap hash_in
+                (first_at changed (length list - 1) i (omega only (same, below))
+                ∙ ap (get_elem? changed) same ∙ at_set_same list item end (omega only (below))))
+        | inr (inl (other, inside)) ↦
+            beside_it without_two item end.hash i other
+            ∙ without_it without_one (length list - 1) i (λ same. omega only (same, inside))
+            ∙ without_it (hashes_of list) item i other
+            ∙ sym
+              (after_swap
+              ∙ ap hash_in (first_at changed (length list - 1) i inside ∙ at_set_other list item i end other))
+        | inr (inr (inl same)) ↦
+            beside_it without_two item end.hash i (λ it. omega only (it, same, below))
+            ∙ gone_is without_one (length list - 1) i same
+            ∙ sym (after_swap ∙ ap hash_in (first_past changed (length list - 1) i (omega only (same))))
+        | inr (inr (inr past)) ↦
+            beside_it without_two item end.hash i (λ it. omega only (it, past, below))
+            ∙ without_it without_one (length list - 1) i (λ same. omega only (same, past))
+            ∙ without_it (hashes_of list) item i (λ it. omega only (it, past, below))
+            ∙ no_hash list i (omega only (past))
+            ∙ sym (after_swap ∙ ap hash_in (first_past changed (length list - 1) i (omega only (past))))
+      ]
+    where
+      after_swap : hashes_of (swapped_out item list) i ≡ hash_in (get_elem? (take (length list - 1) (set list item end)) i)
+      after_swap = ap (λ it. hashes_of it i) (swapped_is list item end end_is)
+      three : (i item last : ℕ) → (i ≡ item) ⊎ ((i ≢ item) × (i < last)) ⊎ (i ≡ last) ⊎ (last < i)
+      three i item last =
+          elim (same_or_not i item) [
+            | inl same ↦ inl same
+            | inr other ↦
+                let cases : (i < last) ⊎ (i ≡ last) ⊎ (last < i) = omega in
+                elim cases [ inl below ↦ inr (inl (other, below)) | inr more ↦ inr (inr more) ]
+          ]
+
+  pub push_hashes : (list : List (entries-Entry K V)) (entry : entries-Entry K V) (i : ℕ)
+      → with_at (length list) (some entry.hash) (hashes_of list) i ≡ hashes_of (list ++ [ entry ]) i
+  push_hashes list entry i =
+      let cases : (i < length list) ⊎ (i ≡ length list) ⊎ (length list < i) = omega in
+      elim cases [
+        | inl before ↦
+            beside_it (hashes_of list) (length list) entry.hash i (λ same. omega only (before, same))
+            ∙ sym (ap hash_in (at_front list [ entry ] i before))
+        | inr (inl same) ↦
+            with_it (hashes_of list) (length list) entry.hash i same
+            ∙ sym (ap hash_in (ap (get_elem? (list ++ [ entry ])) same ∙ at_end list entry))
+        | inr (inr past) ↦
+            beside_it (hashes_of list) (length list) entry.hash i (λ same. omega only (past, same))
+            ∙ no_hash list i (omega only (past))
+            ∙ sym (no_hash (list ++ [ entry ]) i (omega only (past, length-append list [ entry ])))
+      ]
+
+  pub set_hashes : (list : List (entries-Entry K V)) (item : ℕ) (old new : entries-Entry K V)
+      → get_elem? list item ≡ some old
+      → old.hash ≡ new.hash
+      → (i : ℕ) → hashes_of list i ≡ hashes_of (set list item new) i
+  set_hashes list item old new is same i =
+      elim (same_or_not i item) [
+        | inl here ↦
+            ap hash_in (ap (get_elem? list) here ∙ is) ∙ ap some same
+            ∙ sym (ap hash_in (ap (get_elem? (set list item new)) here ∙ at_set_same list item new (at_bound list item is)))
+        | inr other ↦ sym (ap hash_in (at_set_other list item i new other))
+      ]

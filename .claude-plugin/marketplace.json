@@ -1,0 +1,15 @@
+{
+  "name": "indexmap-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use indexmap-rattle, a proved `IndexMap<K, V>` for Rattle, a hash map that keeps its pairs in the order of insertion and gives each an index.",
+  "plugins": [
+    {
+      "name": "indexmap-rattle",
+      "source": "./",
+      "description": "Use indexmap-rattle, a proved `IndexMap<K, V>` for Rattle, a hash map that keeps its pairs in the order of insertion and gives each an index."
+    }
+  ]
+}

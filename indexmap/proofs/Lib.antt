@@ -1,0 +1,24 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Building
+pub mod Closing
+pub mod Counting
+pub mod Entries
+pub mod Exchanging
+pub mod Lists
+pub mod Maps
+pub mod Pairs
+pub mod Probing
+pub mod Searches
+pub mod Slots
+pub mod Tables
+pub mod Walks
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from std.List use map-append
+
+pub ruleset default_tactic = (auto, map-append)

@@ -1,0 +1,14 @@
+// Copyright 2026 The indexmap-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::hash::{BuildHasher, FoldState};
+
+/// A `BuildHasher` whose hashers give a key the same number each time.
+///
+/// Nothing else is asked of it. With a bad one, a map is as correct, and slower.
+pub trait SteadyHasher: BuildHasher {
+    ghost is_steady: { specs.hash.IsFixed Self-BuildHasher.starts };
+}
+
+/// The fast hasher of Rattle's library. Its seed is fixed, so whoever picks the keys can make them collide.
+impl SteadyHasher for FoldState {}

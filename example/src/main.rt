@@ -1,0 +1,50 @@
+// Copyright 2026 The indexmap-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Uses a map, and proves that its indices may stand for the keys: a number that was given to a key stays its number.
+
+ghost { from native.List use get_elem? };
+ghost { from Rattle.indexmap.specs use keys };
+
+use indexmap::IndexMap;
+
+/// The number of this key. A new one gets the next number.
+#[total]
+pub fn number_of(numbers: &mut IndexMap<u64, ()>, key: u64) -> usize
+    ensures { get_elem? (keys numbers.new) result ≡ Some key }
+    ensures stays {
+        (i : ℕ) (other : ℕ) → get_elem? (keys numbers.old) i ≡ Some other
+        → get_elem? (keys numbers.new) i ≡ Some other
+    }
+{
+    numbers.insert_full(key, ()).0
+}
+
+#[unconfined]
+fn main() {
+    let mut stock = IndexMap::new();
+    stock.insert("pear", 3);
+    stock.insert("apple", 5);
+    stock.insert("fig", 2);
+    assert!(stock.insert("pear", 4) == Some(3));
+    assert!(stock.get("apple") == Some(&5));
+
+    // The order is that of the first `insert`, and a pair has an index too.
+    for (name, count) in &stock {
+        println!("{name}: {count}");
+    }
+    assert!(stock.get_index_of("fig") == Some(2));
+    assert!(stock.get_index(0) == Some((&"pear", &4)));
+
+    // The last pair takes the place of the one that goes, or the later ones move down.
+    let mut other = IndexMap::from([("a", 1), ("b", 2), ("c", 3), ("d", 4)]);
+    assert!(other.swap_remove("a") == Some(1));
+    assert!(other.keys().next() == Some(&"d"));
+    assert!(other.shift_remove("d") == Some(4));
+    assert!(other.keys().next() == Some(&"b"));
+
+    let mut numbers = IndexMap::new();
+    assert!(number_of(&mut numbers, 700) == 0);
+    assert!(number_of(&mut numbers, 900) == 1);
+    assert!(number_of(&mut numbers, 700) == 0);
+}

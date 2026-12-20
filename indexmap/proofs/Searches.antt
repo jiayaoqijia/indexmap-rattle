@@ -1,0 +1,231 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The search for a key.
+from RattleGenerated.Prelude use ThisTarget, bit_and
+mod Searches {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.indexmap.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.indexmap.crate.proofs.Probing use
+    IsOther, Passed, has_entry, is_found, is_other, is_vacant, none_passed, number_filled, nothing, passed_on
+from Rattle.indexmap.crate.proofs.Slots use some_power
+from Rattle.indexmap.crate.proofs.Tables {𝓁} use closer, next_is, start_is
+from Rattle.indexmap.crate.proofs.Walks use masked
+from Rattle.indexmap.specs use IsSlotOf, Picks, against, entry_place, hashes_of
+from Rattle.indexmap.specs.Table use
+    Files, Holds, IsPower, IsRest, IsRing, IsVacant, empty, spot
+from Rattle.indexmap.types use entries-Entry
+from RattleLanguage.Target use address_space
+from native.List use get_elem?, length
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What the code computes for the number in a slot.
+rest_is : (slots : List ℕ) (hash slot rest high home mask : ℕ) → IsPower (length slots) → mask ≡ length slots - 1
+    → home ≡ bit_and hash mask
+    → high ≡ hash - home
+    → (high ≤ slot → rest ≡ slot - high)
+    → rest ≡ (slot + 2 ^ 64 - high) % 2 ^ 64
+    → slot < 2 ^ 64
+    → IsRest slot (hash - hash % length slots) rest
+rest_is slots hash slot rest high home mask power mask_is home_is is exact value fits =
+    subst (λ it. IsRest slot it rest) (is ∙ ap (λ it. hash - it) low)
+      (exact, λ under. value ∙ mod-eq_of_lt (omega only (under, fits)))
+  where
+    low : home ≡ hash % length slots
+    low = home_is ∙ ap (bit_and hash) mask_is ∙ masked (length slots) hash power
+
+pub entries-probe-prove : needs.entries-probe-prove-goal
+entries-probe-prove g known =
+    rest_is known.args.slots.now known.args.hash known.element-slots.value known.wrapping_sub-item.result known.high.result
+      known.home.result known.mask.result known.requires.ring.power
+      (known.mask.is ∙ ap (λ it. it - 1) known.len.ensures.value) known.home.is known.high.is
+      known.wrapping_sub-item.ensures.exact known.wrapping_sub-item.ensures.value known.ranges-slot.slot
+
+pub entries-probe-probe-init : needs.entries-probe-probe-init-goal
+entries-probe-probe-init g known =
+    let slots = known.args.slots.now in
+    (0,
+      start_is slots known.args.hash known.len.result known.at.result known.requires.ring.power known.len.ensures.value
+        (known.at.is ∙ known.home.is ∙ ap (bit_and known.args.hash) known.mask.is),
+      none_passed (against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key) known.args.hash known.args.entries.now
+        slots,
+      λ below. absurd (omega only (below, known.len-free.ensures.value)))
+
+masked_next : (slots : List ℕ) (at next mask count : ℕ) → IsRing slots → mask ≡ count - 1 → count ≡ length slots
+    → next ≡ bit_and (at + 1) mask
+    → next ≡ suc at % count
+masked_next slots at next mask count ring mask_is count_is is =
+    is ∙ ap (bit_and (at + 1)) mask_is ∙ masked count (at + 1) (subst IsPower (sym count_is) ring.power)
+    ∙ ap (λ it. it % count) (omega)
+
+-- The facts about the table that each step of the search needs.
+mod _ {K V : Type 0} (test : K → Bool) (hash : ℕ) (entries : List (entries-Entry K V)) (slots : List ℕ)
+    (ring : IsRing slots) (space : ℕ) (short : 2 * length slots < space) (space_is : space ≡ 2 ^ 64)
+    (files : Files (hashes_of entries) slots) (hash_fits : hash < 2 ^ 64) (picks : Picks test hash entries) where
+  small : length slots < 2 ^ 64
+  small = omega only (short, space_is)
+
+  inside : (at slot rest item mask : ℕ) → Holds slots at slot → IsRest slot (hash - hash % length slots) rest
+      → rest < mask
+      → mask ≡ length slots - 1
+      → item ≡ rest
+      → item < length entries
+  inside at slot rest item mask there is below mask_is item_is =
+      let found =
+        has_entry test hash entries slots ring small files hash_fits picks at slot rest there is
+          (omega only (below, mask_is)) in
+      omega only (at_bound entries rest found.1, item_is)
+
+  ends_found : (at slot rest item mask : ℕ) (entry : entries-Entry K V) → Holds slots at slot
+      → IsRest slot (hash - hash % length slots) rest
+      → rest < mask
+      → mask ≡ length slots - 1
+      → item ≡ rest
+      → get_elem? entries item ≡ some entry
+      → test entry.key ≡ true
+      → (entry_place test entries ≡ some item) × IsSlotOf item entries slots at
+  ends_found at slot rest item mask entry there is below mask_is item_is entry_is passes =
+      is_found test hash entries slots ring small files hash_fits picks at slot item entry there
+        (subst (IsRest slot (hash - hash % length slots)) (sym item_is) is) (omega only (below, mask_is, item_is))
+        entry_is passes
+
+  -- The slot for a new entry is the first that an entry has left, or the empty one.
+  ends_free : (steps at slot mask free chosen : ℕ) → Passed test hash entries slots steps
+      → at ≡ spot (length slots) hash steps
+      → (free < length slots → IsVacant slots hash free)
+      → Holds slots at slot
+      → slot ≡ empty
+      → mask ≡ length slots - 1
+      → ((free ≤ mask) × (chosen ≡ free)) ⊎ (chosen ≡ at)
+      → (entry_place test entries ≡ none) × IsVacant slots hash chosen
+  ends_free steps at slot mask free chosen passed here vacant there is mask_is way =
+      let there_is : Holds slots at empty = there ∙ ap some is in
+      (nothing test hash entries slots ring small files hash_fits picks steps at passed here there_is,
+        elim way [
+          | inl (known, chosen_is) ↦
+              subst (IsVacant slots hash) (sym chosen_is)
+                (vacant (omega only (known, mask_is, some_power (length slots) ring.power)))
+          | inr chosen_is ↦
+              subst (IsVacant slots hash) (sym chosen_is)
+                (is_vacant test hash entries slots ring small files hash_fits picks steps at empty passed here there_is
+                  (inl refl))
+        ])
+
+  goes_on : (steps at next slot rest mask free later count : ℕ) → Passed test hash entries slots steps
+      → at ≡ spot (length slots) hash steps
+      → (free < length slots → IsVacant slots hash free)
+      → Holds slots at slot
+      → IsRest slot (hash - hash % length slots) rest
+      → mask ≡ count - 1
+      → count ≡ length slots
+      → next ≡ bit_and (at + 1) mask
+      → slot ≢ empty
+      → ((entry : entries-Entry K V) × (get_elem? entries rest ≡ some entry) × (test entry.key ≡ false))
+        ⊎ (mask ≤ rest)
+      → ((slot ≡ mask) × (later ≡ at)) ⊎ (later ≡ free)
+      → (steps : ℕ) × (next ≡ spot (length slots) hash steps) × Passed test hash entries slots steps
+        × (later < length slots → IsVacant slots hash later)
+  goes_on steps at next slot rest mask free later count passed here vacant there is mask_is count_is next_is_masked filled
+      way marked =
+      let last_is : mask ≡ length slots - 1 = omega only (mask_is, count_is) in
+      (suc steps, next_is slots hash count at next steps count_is here (masked_next slots at next mask count ring mask_is count_is next_is_masked),
+        passed_on test hash entries slots steps at slot passed here there filled
+          (is_other test hash entries slots ring small files hash_fits picks slot rest is
+            (elim way [ | inl fails ↦ inl fails | inr past ↦ inr (omega only (past, last_is)) ])),
+        elim marked [
+          | inl (is_mark, later_is) ↦ λ _.
+              subst (IsVacant slots hash) (sym later_is)
+                (is_vacant test hash entries slots ring small files hash_fits picks steps at slot passed here there
+                  (inr (is_mark ∙ last_is)))
+          | inr later_is ↦
+              λ below. subst (IsVacant slots hash) (sym later_is) (vacant (omega only (below, later_is)))
+        ])
+pub entries-probe-in_bounds-entries : needs.entries-probe-in_bounds-entries-goal
+entries-probe-in_bounds-entries g known =
+    inside (against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key) known.args.hash known.args.entries.now
+      known.args.slots.now known.requires.ring (address_space known.target) known.ranges.slots-length
+      known.wide_words.address_space known.requires.filed known.ranges.hash known.requires.picks known.probe.at
+      known.element-slots.value known.wrapping_sub-item.result known.item.result known.mask.result known.element-slots.is
+      known.prove known.if-item-mask.is (known.mask.is ∙ ap (λ it. it - 1) known.len.ensures.value) known.item.is
+
+pub entries-probe-returns-then-eq_at : needs.entries-probe-returns-then-eq_at-goal
+entries-probe-returns-then-eq_at g known =
+    ends_found (against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key) known.args.hash known.args.entries.now
+      known.args.slots.now known.requires.ring (address_space known.target) known.ranges.slots-length
+      known.wide_words.address_space known.requires.filed known.ranges.hash known.requires.picks known.probe.at
+      known.element-slots.value known.wrapping_sub-item.result known.item.result known.mask.result
+      known.element-entries.value known.element-slots.is known.prove known.if-item-mask.is
+      (known.mask.is ∙ ap (λ it. it - 1) known.len.ensures.value) known.item.is known.element-entries.is
+      (sym (known.eq_at.ensures.value ∙ ap (g.Q-PartialEq.eq known.args.key) known.borrow.ensures.value)
+      ∙ known.if-eq_at.is)
+
+pub entries-probe-returns-then-slot-eq18446744073709551615 :
+    needs.entries-probe-returns-then-slot-eq18446744073709551615-goal
+entries-probe-returns-then-slot-eq18446744073709551615 g known =
+    let so_far = known.probe.invariant in
+    ends_free (against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key) known.args.hash known.args.entries.now
+      known.args.slots.now known.requires.ring (address_space known.target) known.ranges.slots-length
+      known.wide_words.address_space known.requires.filed known.ranges.hash known.requires.picks so_far.0 known.probe.at
+      known.element-slots.value known.mask.result known.probe.free known.if-free-mask.value so_far.2 so_far.1 so_far.3
+      known.element-slots.is known.if-slot-eq18446744073709551615.is
+      (known.mask.is ∙ ap (λ it. it - 1) known.len.ensures.value)
+      (elim known.if-free-mask.branch [
+        | inl way ↦ inl (way.if-free-mask.is, way.value-is)
+        | inr way ↦ inr way.value-is
+      ])
+
+pub entries-probe-probe-preserved : needs.entries-probe-probe-preserved-goal
+entries-probe-probe-preserved g known =
+    let so_far = known.probe.invariant in
+    let entries = known.args.entries.now in
+    let step = goes_on (against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key) known.args.hash entries
+      known.args.slots.now known.requires.ring (address_space known.target) known.ranges.slots-length
+      known.wide_words.address_space known.requires.filed known.ranges.hash known.requires.picks so_far.0 known.probe.at
+      known.at-2.result known.element-slots.value known.wrapping_sub-item.result known.mask.result known.probe.free
+      known.if-item-mask.free known.len.result so_far.2 so_far.1 so_far.3 known.element-slots.is known.prove
+      known.mask.is known.len.ensures.value known.at-2.is in
+    elim known.if-item-mask.branch [
+      | inl way ↦
+          let item_is = way.item.is in
+          step
+            (number_filled (length known.args.slots.now) known.args.hash known.element-slots.value
+              known.wrapping_sub-item.result known.requires.ring.power
+              (omega only (known.ranges.slots-length, known.wide_words.address_space)) known.ranges.hash known.prove
+              (omega only (way.if-item-mask.is, known.mask.is, known.len.ensures.value)))
+            (inl
+              (way.element-entries.value, ap (get_elem? entries) (sym item_is) ∙ way.element-entries.is,
+                sym (way.eq_at.ensures.value ∙ ap (g.Q-PartialEq.eq known.args.key) way.borrow.ensures.value)
+                ∙ way.if-eq_at.is))
+            (inr way.free-is)
+      | inr way ↦
+          step way.if-slot-eq18446744073709551615.is (inr way.if-item-mask.is)
+            (elim way.after-if-slot-mask.branch [
+              | inl marked ↦ inl (marked.if-slot-mask.is, way.free-is ∙ marked.free-is)
+              | inr others ↦ inr (way.free-is ∙ others.free-is)
+            ])
+    ]
+
+pub entries-probe-probe-smaller : needs.entries-probe-probe-smaller-goal
+entries-probe-probe-smaller g known =
+    let slots = known.args.slots.now in
+    let filled : known.element-slots.value ≢ empty =
+      elim known.if-item-mask.branch [
+        | inl way ↦
+            number_filled (length slots) known.args.hash known.element-slots.value known.wrapping_sub-item.result
+              known.requires.ring.power (omega only (known.ranges.slots-length, known.wide_words.address_space))
+              known.ranges.hash known.prove
+              (omega only (way.if-item-mask.is, known.mask.is, known.len.ensures.value))
+        | inr way ↦ way.if-slot-eq18446744073709551615.is
+      ] in
+    closer slots known.len.result known.probe.at known.at-2.result known.element-slots.value known.requires.ring
+      known.len.ensures.value
+      (masked_next slots known.probe.at known.at-2.result known.mask.result known.len.result known.requires.ring
+        known.mask.is known.len.ensures.value known.at-2.is)
+      known.element-slots.is filled

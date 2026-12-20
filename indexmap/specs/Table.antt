@@ -1,0 +1,91 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The hash table inside, which finds the number of an entry. Nothing here is about keys, and no caller of the crate has
+-- to read it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- What a slot has that was never filled. A search ends there.
+abbrev pub empty : ℕ
+empty = 2 ^ 64 - 1
+
+-- How many slots are empty.
+abbrev pub empties : List ℕ → ℕ
+empties [] = 0
+empties (slot ∷ rest) = cond (eqb slot empty) 1 0 + empties rest
+
+-- What a slot has for an entry: the hash, with the lowest bits replaced by the entry's number.
+abbrev pub code : (count hash item : ℕ) → ℕ
+code count hash item = hash / count * count + item
+
+-- The slots are in a ring. A search for a hash starts at `hash % count`, and this is its place after some steps.
+abbrev pub spot : (count hash step : ℕ) → ℕ
+spot count hash step = (hash + step) % count
+
+-- A slot minus the high bits of a hash, where 2 ^ 64 comes after 0. It is the number of an entry with those bits, or it is
+-- too large for one.
+abbrev pub IsRest : (slot high rest : ℕ) → Type 0
+IsRest slot high rest = (high ≤ slot → rest ≡ slot - high) × (slot < high → rest ≡ slot + 2 ^ 64 - high)
+
+abbrev pub Holds : List ℕ → (at slot : ℕ) → Type 0
+Holds slots at slot = get_elem? slots at ≡ some slot
+
+-- A search for this hash gets this far.
+abbrev pub Leads : (count : ℕ) → List ℕ → (hash steps : ℕ) → Type 0
+Leads count slots hash steps = (step : ℕ) → step < steps → ¬ Holds slots (spot count hash step) empty
+
+-- The hash of each entry that the table has.
+abbrev pub Hashes : Type 0
+Hashes = ℕ → Option ℕ
+
+abbrev pub with_at : (item : ℕ) → Option ℕ → Hashes → Hashes
+with_at item hash hashes i = cond (eqb i item) hash (hashes i)
+
+-- The entries from the one after `gone` move down by 1.
+abbrev pub moved_down : (gone : ℕ) → Hashes → Hashes
+moved_down gone hashes i = cond (ltb i gone) (hashes i) (hashes (suc i))
+
+abbrev pub IsPower : ℕ → Type 0
+IsPower count = (k : ℕ) × (count ≡ 2 ^ k)
+
+-- The table has just these entries. The number `count - 1` is no entry's, so a slot with those lowest bits has none.
+pub record FilesIn (count : ℕ) (hashes : Hashes) (slots : List ℕ) : Type 0 where
+  pub reach : (item hash : ℕ) → hashes item ≡ some hash
+      → (steps : ℕ) × Holds slots (spot count hash steps) (code count hash item) × Leads count slots hash steps
+  pub below : (item hash : ℕ) → hashes item ≡ some hash → suc item < count
+  pub only : (at slot : ℕ) → Holds slots at slot → slot % count ≢ count - 1
+      → (hash : ℕ) × (hashes (slot % count) ≡ some hash) × (slot ≡ code count hash (slot % count))
+  pub once : (one other slot another : ℕ) → Holds slots one slot → Holds slots other another
+      → slot % count ≡ another % count → slot % count ≢ count - 1
+      → one ≡ other
+
+abbrev pub Files : Hashes → List ℕ → Type 0
+Files hashes slots = FilesIn (length slots) hashes slots
+
+-- A slot with no entry, which a new one with this hash may take.
+abbrev pub IsVacant : List ℕ → (hash at : ℕ) → Type 0
+IsVacant slots hash at =
+    (slot : ℕ) × Holds slots at slot × (slot % length slots ≡ length slots - 1)
+    × (steps : ℕ) × (at ≡ spot (length slots) hash steps) × Leads (length slots) slots hash steps
+
+-- The slots of a table that isn't new.
+pub record IsRing (slots : List ℕ) : Type 0 where
+  pub power : IsPower (length slots)
+  pub ends : 0 < empties slots
+
+-- How many slots are filled before the next empty one.
+abbrev pub gap : (fuel : ℕ) → List ℕ → (at : ℕ) → ℕ
+gap zero _ _ = 0
+gap (suc fuel) slots at =
+    elim (get_elem? slots at) [
+      | some slot ↦ cond (eqb slot empty) 0 (suc (gap fuel slots (suc at % length slots)))
+      | none ↦ 0
+    ]

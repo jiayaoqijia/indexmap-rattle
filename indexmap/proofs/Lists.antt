@@ -1,0 +1,106 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Where an element is, and what changes to a list do to that.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_take
+pub from Rattle.indexmap.specs.Lemmas use at_map, at_map_back, either, none_before, placed, same_some
+from Rattle.indexmap.specs.Lists use Apart, last, one_on, place, swapped_out, with_item, without
+from native.Bool use eqb
+from native.List use drop, get_elem?, get_elem?-eq-none, length, length-take, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} where
+  pub place_is : (test : A → Bool) (list : List A) (i : ℕ) (x : A) → get_elem? list i ≡ some x → test x ≡ true
+      → ((j : ℕ) (y : A) → get_elem? list j ≡ some y → test y ≡ true → j ≡ i)
+      → place test list ≡ some i
+  place_is _ [] _ _ there _ _ = absurd (cc only (there))
+  place_is test (first ∷ rest) zero x there passes _ =
+      let is : test first ≡ true = ap test (same_some there) ∙ passes in
+      ap (λ b. cond b (some 0) (one_on (place test rest))) is
+  place_is test (first ∷ rest) (suc i) x there passes alone =
+      elim (either (test first)) [
+        | inl is ↦ absurd (omega only (alone 0 first refl is))
+        | inr is ↦
+            ap (λ b. cond b (some 0) (one_on (place test rest))) is
+            ∙ ap one_on
+              (place_is test rest i x there passes
+                (λ j y there passes. omega only (alone (suc j) y there passes)))
+      ]
+
+  pub place_none : (test : A → Bool) (list : List A)
+      → ((i : ℕ) (x : A) → get_elem? list i ≡ some x → test x ≡ true → ⊥)
+      → place test list ≡ none
+  place_none _ [] _ = refl
+  place_none test (first ∷ rest) fails =
+      elim (either (test first)) [
+        | inl is ↦ absurd (fails 0 first refl is)
+        | inr is ↦
+            ap (λ b. cond b (some 0) (one_on (place test rest))) is
+            ∙ ap one_on (place_none test rest (λ i x there. fails (suc i) x there))
+      ]
+
+  pub place_fails : (test : A → Bool) (list : List A) → place test list ≡ none
+      → (i : ℕ) (x : A) → get_elem? list i ≡ some x → test x ≡ true → ⊥
+  place_fails test (first ∷ rest) absent zero x there passes =
+      let is : test first ≡ true = ap test (same_some there) ∙ passes in
+      cc only (ap (λ b. cond b (some 0) (one_on (place test rest))) (sym is) ∙ absent)
+  place_fails test (first ∷ rest) absent (suc i) x there passes =
+      elim (either (test first)) [
+        | inl is ↦ cc only (ap (λ b. cond b (some 0) (one_on (place test rest))) (sym is) ∙ absent)
+        | inr is ↦
+            place_fails test rest
+              (none_before (place test rest) (ap (λ b. cond b (some 0) (one_on (place test rest))) (sym is) ∙ absent))
+              i x there passes
+      ]
+  place_fails _ [] _ _ _ there _ = cc only (there)
+
+-- ---- What is where after a change
+
+mod _ {A : Type 0} where
+  pub without_before : (list : List A) (i j : ℕ) → j < i → get_elem? (without i list) j ≡ get_elem? list j
+  without_before [] zero _ below = absurd (omega only (below))
+  without_before [] (suc _) _ _ = refl
+  without_before (_ ∷ _) zero _ below = absurd (omega only (below))
+  without_before (_ ∷ _) (suc _) zero _ = refl
+  without_before (_ ∷ rest) (suc i) (suc j) below = without_before rest i j (omega only (below))
+
+  pub without_after : (list : List A) (i j : ℕ) → i ≤ j → get_elem? (without i list) j ≡ get_elem? list (suc j)
+  without_after [] zero _ _ = refl
+  without_after [] (suc _) _ _ = refl
+  without_after (_ ∷ _) zero _ _ = refl
+  without_after (_ ∷ _) (suc _) zero below = absurd (omega only (below))
+  without_after (_ ∷ rest) (suc i) (suc j) below = without_after rest i j (omega only (below))
+
+  pub length_with_item : (i : ℕ) (item : A) (list : List A) → length (with_item i item list) ≡ suc (length list)
+  length_with_item zero _ _ = refl
+  length_with_item (suc _) _ [] = refl
+  length_with_item (suc i) item (_ ∷ rest) = ap suc (length_with_item i item rest)
+
+  -- What was there comes back.
+  pub set_back : (list : List A) (i : ℕ) (x y : A) → get_elem? list i ≡ some x → set (set list i y) i x ≡ list
+  set_back [] _ _ _ _ = refl
+  set_back (_ ∷ rest) zero _ _ there = ap (λ it. it ∷ rest) (sym (same_some there))
+  set_back (first ∷ rest) (suc i) x y there = ap (λ it. first ∷ it) (set_back rest i x y there)
+
+  pub first_at : (list : List A) (count i : ℕ) → i < count → get_elem? (take count list) i ≡ get_elem? list i
+  first_at list count i below = at_take list count i below
+
+  pub first_past : (list : List A) (count i : ℕ) → count ≤ i → get_elem? (take count list) i ≡ none
+  first_past list count i past =
+      get_elem?-eq-none (take count list) (omega only (past, length-take count list))
+
+  pub swapped_is : (list : List A) (i : ℕ) (end : A) → last list ≡ some end
+      → swapped_out i list ≡ take (length list - 1) (set list i end)
+  swapped_is list i end is = ap (λ it. elim it [ some end ↦ take (length list - 1) (set list i end) | none ↦ [] ]) is
+
+mod _ {A B : Type 0} where
+  pub place_map : (f : A → B) (test : B → Bool) (list : List A)
+      → place test (map f list) ≡ place (λ x. test (f x)) list
+  place_map _ _ [] = refl
+  place_map f test (x ∷ rest) = ap (λ it. cond (test (f x)) (some 0) (one_on it)) (place_map f test rest)

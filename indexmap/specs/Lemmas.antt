@@ -1,0 +1,331 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What callers of a map need in their own proofs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front
+from Rattle.indexmap.specs.Lists use item_at, last, one_on, place, swapped_out, without
+from Rattle.indexmap.specs.Pairs use KeepsKeys, TakesSome, find, inserted, inserted_all, inserted_at, keys, value_of, with_value
+from native.List use drop, get_elem?, length, length-map, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, map, map-append, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub same_some : {A : Type 0} {x y : A} → some x ≡ some y → x ≡ y
+same_some {A} {x} {y} same = ap (λ o. elim o [ some it ↦ it | none ↦ x ]) same
+
+pub either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+either true = inl refl
+either false = inr refl
+
+pub none_before : (found : Option ℕ) → one_on found ≡ none → found ≡ none
+none_before none _ = refl
+none_before (some _) is = absurd (cc only (is))
+
+-- ---- The index of the first element that passes a test
+
+mod _ {A : Type 0} (test : A → Bool) where
+  -- It passes the test.
+  pub placed : (list : List A) (i : ℕ) → place test list ≡ some i
+      → (x : A) × (get_elem? list i ≡ some x) × (test x ≡ true)
+  placed [] _ is = absurd (cc only (is))
+  placed (first ∷ rest) i is =
+      elim (either (test first)) [
+        | inl passes ↦
+            let zero_is : some 0 ≡ some i =
+              ap (λ b. cond b (some 0) (one_on (place test rest))) (sym passes) ∙ is in
+            (first, ap (get_elem? (first ∷ rest)) (sym (same_some zero_is)), passes)
+        | inr fails ↦
+            later (place test rest) refl
+              (ap (λ b. cond b (some 0) (one_on (place test rest))) (sym fails) ∙ is)
+              (λ j is. placed rest j is)
+      ]
+    where
+      later : (found : Option ℕ) → place test rest ≡ found → one_on found ≡ some i
+          → ((j : ℕ) → place test rest ≡ some j → (x : A) × (get_elem? rest j ≡ some x) × (test x ≡ true))
+          → (x : A) × (get_elem? (first ∷ rest) i ≡ some x) × (test x ≡ true)
+      later none _ is _ = absurd (cc only (is))
+      later (some j) found is more =
+          let it = more j found in
+          (it.0, ap (get_elem? (first ∷ rest)) (sym (same_some is)) ∙ it.1, it.2)
+
+  -- Another element at the end changes nothing, unless it's the first that passes.
+  place_end : (list : List A) (x : A) → place test list ≡ none → test x ≡ true
+      → place test (list ++ [ x ]) ≡ some (length list)
+  place_end [] _ _ passes = ap (λ b. cond b (some 0) none) passes
+  place_end (first ∷ rest) x absent passes =
+      elim (either (test first)) [
+        | inl is ↦ absurd (cc only (ap (λ b. cond b (some 0) (one_on (place test rest))) (sym is) ∙ absent))
+        | inr is ↦
+            ap (λ b. cond b (some 0) (one_on (place test (rest ++ [ x ])))) is
+            ∙ ap one_on
+              (place_end rest x
+                (none_before (place test rest)
+                  (ap (λ b. cond b (some 0) (one_on (place test rest))) (sym is) ∙ absent))
+                passes)
+      ]
+
+  place_before : (list : List A) (x : A) → test x ≡ false → place test (list ++ [ x ]) ≡ place test list
+  place_before [] _ fails = ap (λ b. cond b (some 0) none) fails
+  place_before (first ∷ rest) x fails =
+      ap (λ it. cond (test first) (some 0) (one_on it)) (place_before rest x fails)
+
+mod _ {A B : Type 0} where
+  pub at_map : (f : A → B) (list : List A) (i : ℕ) (x : A) → get_elem? list i ≡ some x
+      → get_elem? (map f list) i ≡ some (f x)
+  at_map _ [] _ _ there = absurd (cc only (there))
+  at_map f (first ∷ _) zero x there = ap (λ it. elim it [ some x ↦ some (f x) | none ↦ none ]) there
+  at_map f (_ ∷ rest) (suc i) x there = at_map f rest i x there
+
+  pub at_map_back : (f : A → B) (list : List A) (i : ℕ) (y : B) → get_elem? (map f list) i ≡ some y
+      → (x : A) × (get_elem? list i ≡ some x) × (f x ≡ y)
+  at_map_back _ [] _ _ there = absurd (cc only (there))
+  at_map_back f (first ∷ _) zero y there =
+      (first, refl, ap (λ it. elim it [ some x ↦ x | none ↦ f first ]) there)
+  at_map_back f (_ ∷ rest) (suc i) y there = at_map_back f rest i y there
+
+mod _ {K V : Type 0} where
+  -- ---- What `insert` leaves where it is
+
+  pub keys_stay : (i : ℕ) (value : V) (pairs : List (K × V)) → keys (with_value i value pairs) ≡ keys pairs
+  keys_stay _ _ [] = refl
+  keys_stay zero _ (_ ∷ _) = refl
+  keys_stay (suc i) value (pair ∷ rest) = ap (λ it. pair.0 ∷ it) (keys_stay i value rest)
+
+  -- All keys keep their index, so a known one may be used as a number for its key.
+  pub keeps_inserted : (eq : K → K → Bool) (key : K) (value : V) (before now : List (K × V)) → KeepsKeys before now
+      → KeepsKeys before (inserted eq key value now)
+  keeps_inserted eq key value before now (more, is) = go (place (eq key) (keys now))
+    where
+      go : (found : Option ℕ)
+          → KeepsKeys before (elim found [
+            | some i ↦ with_value i value now
+            | none ↦ now ++ [ (key, value) ]
+          ])
+      go (some i) = (more, keys_stay i value now ∙ is)
+      go none =
+          (more ++ [ key ],
+            map-append (λ (it : K × V). it.0) now [ (key, value) ] ∙ ap (λ it. it ++ [ key ]) is
+            ∙ append_assoc (keys before) more [ key ])
+
+  pub keeps_same : (pairs : List (K × V)) → KeepsKeys pairs pairs
+  keeps_same pairs = ([], sym (append-nil (keys pairs)))
+
+  -- After `extend` and `from`. All keys keep their index there too.
+  pub keeps_inserted_all : (eq : K → K → Bool) (pairs before now : List (K × V)) → KeepsKeys before now
+      → KeepsKeys before (inserted_all eq pairs now)
+  keeps_inserted_all _ [] _ _ kept = kept
+  keeps_inserted_all eq (pair ∷ rest) before now kept =
+      keeps_inserted_all eq rest before (inserted eq pair.0 pair.1 now)
+        (keeps_inserted eq pair.0 pair.1 before now kept)
+
+  pub takes_one : (eq : K → K → Bool) (key : K) (value : V) (before now : List (K × V)) → TakesSome eq before now
+      → TakesSome eq before (inserted eq key value now)
+  takes_one eq key value before now (pairs, is) =
+      (pairs ++ [ (key, value) ], ap (inserted eq key value) is ∙ go pairs before)
+    where
+      go : (pairs into : List (K × V))
+          → inserted eq key value (inserted_all eq pairs into) ≡ inserted_all eq (pairs ++ [ (key, value) ]) into
+      go [] _ = refl
+      go (pair ∷ rest) into = go rest (inserted eq pair.0 pair.1 into)
+
+  -- What had an index before has it still.
+  pub key_stays : (before after : List (K × V)) → KeepsKeys before after → (i : ℕ) (key : K)
+      → get_elem? (keys before) i ≡ some key
+      → get_elem? (keys after) i ≡ some key
+  key_stays before after (more, is) i key there =
+      ap (λ it. get_elem? it i) is ∙ at_front (keys before) more i (at_bound (keys before) i there) ∙ there
+
+  at_with_value : (i : ℕ) (value : V) (pairs : List (K × V)) (pair : K × V) → get_elem? pairs i ≡ some pair
+      → get_elem? (with_value i value pairs) i ≡ some (pair.0, value)
+  at_with_value _ _ [] _ there = absurd (cc only (there))
+  at_with_value zero value (_ ∷ _) _ there = ap (λ (it : K × V). some (it.0, value)) (same_some there)
+  at_with_value (suc i) value (_ ∷ rest) pair there = at_with_value i value rest pair there
+
+  beside_value : (i j : ℕ) (value : V) (pairs : List (K × V)) → j ≢ i
+      → get_elem? (with_value i value pairs) j ≡ get_elem? pairs j
+  beside_value _ _ _ [] _ = refl
+  beside_value zero zero _ (_ ∷ _) apart = absurd (apart refl)
+  beside_value zero (suc _) _ (_ ∷ _) _ = refl
+  beside_value (suc _) zero _ (_ ∷ _) _ = refl
+  beside_value (suc i) (suc j) value (_ ∷ rest) apart = beside_value i j value rest (λ same. apart (ap suc same))
+
+  -- ---- What a map has after `insert`
+
+  mod _ (eq : K → K → Bool) (key : K) (value : V) (pairs : List (K × V)) (itself : eq key key ≡ true) where
+    -- The index that `insert_full` gives is that of the key.
+    pub inserted_there : (stored : K)
+        × (get_elem? (keys (inserted eq key value pairs)) (inserted_at eq key pairs) ≡ some stored)
+        × (eq key stored ≡ true)
+    inserted_there = go (place (eq key) (keys pairs)) refl
+      where
+        go : (found : Option ℕ) → place (eq key) (keys pairs) ≡ found
+            → (stored : K)
+            × (get_elem?
+                (keys (elim found [ some i ↦ with_value i value pairs | none ↦ pairs ++ [ (key, value) ] ]))
+                (elim found [ some i ↦ i | none ↦ length pairs ])
+              ≡ some stored)
+            × (eq key stored ≡ true)
+        go (some i) is =
+            let there = placed (eq key) (keys pairs) i is in
+            (there.0, ap (λ it. get_elem? it i) (keys_stay i value pairs) ∙ there.1, there.2)
+        go none _ =
+            (key,
+              ap (λ it. get_elem? it (length pairs)) (map-append (λ (it : K × V). it.0) pairs [ (key, value) ])
+              ∙ ap (get_elem? (keys pairs ++ [ key ])) (sym (length-map pairs (λ it. it.0))) ∙ at_end (keys pairs) key,
+              itself)
+
+    -- The key has this value.
+    pub find_inserted : value_of (find (eq key) (inserted eq key value pairs)) ≡ some value
+    find_inserted = go (place (eq key) (keys pairs)) refl
+      where
+        go : (found : Option ℕ) → place (eq key) (keys pairs) ≡ found
+            → value_of
+                (find (eq key) (elim found [ some i ↦ with_value i value pairs | none ↦ pairs ++ [ (key, value) ] ]))
+              ≡ some value
+        go (some i) is =
+            let there = placed (eq key) (keys pairs) i is in
+            let pair = at_map_back (λ (it : K × V). it.0) pairs i there.0 there.1 in
+            ap (λ it. value_of (item_at (place (eq key) it) (with_value i value pairs))) (keys_stay i value pairs)
+            ∙ ap (λ it. value_of (item_at it (with_value i value pairs))) is
+            ∙ ap value_of (at_with_value i value pairs pair.0 pair.1)
+        go none is =
+            ap (λ it. value_of (item_at (place (eq key) it) (pairs ++ [ (key, value) ])))
+              (map-append (λ (it : K × V). it.0) pairs [ (key, value) ])
+            ∙ ap (λ it. value_of (item_at it (pairs ++ [ (key, value) ]))) (place_end (eq key) (keys pairs) key is itself)
+            ∙ ap (λ it. value_of (get_elem? (pairs ++ [ (key, value) ]) it)) (length-map pairs (λ it. it.0))
+            ∙ ap value_of (at_end pairs (key, value))
+
+    -- A test that passes no key equal to this one finds what it found before.
+    pub find_other : (test : K → Bool) → ((other : K) → eq key other ≡ true → test other ≡ false)
+        → find test (inserted eq key value pairs) ≡ find test pairs
+    find_other test fails = go (place (eq key) (keys pairs)) refl
+      where
+        go : (found : Option ℕ) → place (eq key) (keys pairs) ≡ found
+            → find test (elim found [ some i ↦ with_value i value pairs | none ↦ pairs ++ [ (key, value) ] ])
+              ≡ find test pairs
+        go (some i) is =
+            ap (λ it. item_at (place test it) (with_value i value pairs)) (keys_stay i value pairs)
+            ∙ there (place test (keys pairs)) refl
+          where
+            there : (found : Option ℕ) → place test (keys pairs) ≡ found
+                → item_at found (with_value i value pairs) ≡ item_at found pairs
+            there none _ = refl
+            there (some j) found =
+                let one = placed test (keys pairs) j found in
+                let other = placed (eq key) (keys pairs) i is in
+                beside_value i j value pairs
+                  (λ same.
+                    let same_key : one.0 ≡ other.0 =
+                      same_some (sym one.1 ∙ ap (get_elem? (keys pairs)) same ∙ other.1) in
+                    let passes = ap test (sym same_key) ∙ one.2 in
+                    let fails_too = fails other.0 other.2 in
+                    cc only (passes, fails_too))
+        go none _ =
+            ap (λ it. item_at (place test it) (pairs ++ [ (key, value) ]))
+              (map-append (λ (it : K × V). it.0) pairs [ (key, value) ])
+            ∙ ap (λ it. item_at it (pairs ++ [ (key, value) ])) (place_before test (keys pairs) key (fails key itself))
+            ∙ there (place test (keys pairs)) refl
+          where
+            there : (found : Option ℕ) → place test (keys pairs) ≡ found
+                → item_at found (pairs ++ [ (key, value) ]) ≡ item_at found pairs
+            there none _ = refl
+            there (some j) found =
+                let one = placed test (keys pairs) j found in
+                at_front pairs [ (key, value) ] j
+                  (subst (λ it. j < it) (length-map pairs (λ it. it.0)) (at_bound (keys pairs) j one.1))
+
+  -- ---- Something that holds of every pair
+
+  -- No method loses that, as long as it holds of what comes in.
+  abbrev pub Each : (P : K × V → Type 0) → List (K × V) → Type 0
+  Each _ [] = Unit
+  Each P (pair ∷ rest) = P pair × Each P rest
+
+  mod _ (P : K × V → Type 0) where
+    pub each_at : (pairs : List (K × V)) → Each P pairs → (i : ℕ) (pair : K × V) → get_elem? pairs i ≡ some pair
+        → P pair
+    each_at [] _ _ _ there = absurd (cc only (there))
+    each_at (_ ∷ _) each zero _ there = subst P (same_some there) each.0
+    each_at (_ ∷ rest) each (suc i) pair there = each_at rest each.1 i pair there
+
+    -- So it holds of a pair that is found, whose key passes the test.
+    pub each_find : (test : K → Bool) (pairs : List (K × V)) → Each P pairs
+        → (pair : K × V) → find test pairs ≡ some pair
+        → P pair × (test pair.0 ≡ true)
+    each_find test pairs each pair is = go (place test (keys pairs)) refl is
+      where
+        go : (found : Option ℕ) → place test (keys pairs) ≡ found → item_at found pairs ≡ some pair
+            → P pair × (test pair.0 ≡ true)
+        go none _ there = absurd (cc only (there))
+        go (some i) found there =
+            let one = placed test (keys pairs) i found in
+            (each_at pairs each i pair there,
+              ap test (same_some (sym (at_map (λ (it : K × V). it.0) pairs i pair there) ∙ one.1)) ∙ one.2)
+
+    -- The same for a method that gives only the value.
+    pub each_value : (test : K → Bool) (pairs : List (K × V)) → Each P pairs
+        → (value : V) → value_of (find test pairs) ≡ some value
+        → (key : K) × P (key, value) × (test key ≡ true)
+    each_value test pairs each value is = go (find test pairs) refl is
+      where
+        go : (found : Option (K × V)) → find test pairs ≡ found → value_of found ≡ some value
+            → (key : K) × P (key, value) × (test key ≡ true)
+        go none _ is = absurd (cc only (is))
+        go (some pair) found is =
+            let both = each_find test pairs each pair found in
+            (pair.0, subst (λ it. P (pair.0, it)) (same_some is) both.0, both.1)
+
+    pub each_take : (count : ℕ) (pairs : List (K × V)) → Each P pairs → Each P (take count pairs)
+    each_take zero _ _ = tt
+    each_take (suc _) [] _ = tt
+    each_take (suc count) (_ ∷ rest) (one, more) = (one, each_take count rest more)
+
+    each_set : (pairs : List (K × V)) (i : ℕ) (pair : K × V) → Each P pairs → P pair → Each P (set pairs i pair)
+    each_set [] _ _ _ _ = tt
+    each_set (_ ∷ _) zero _ (_, more) new = (new, more)
+    each_set (_ ∷ rest) (suc i) pair (one, more) new = (one, each_set rest i pair more new)
+
+    -- After `shift_remove` and the like.
+    pub each_without : (i : ℕ) (pairs : List (K × V)) → Each P pairs → Each P (without i pairs)
+    each_without zero [] _ = tt
+    each_without (suc _) [] _ = tt
+    each_without zero (_ ∷ _) (_, more) = more
+    each_without (suc i) (_ ∷ rest) (one, more) = (one, each_without i rest more)
+
+    -- After `swap_remove` and the like.
+    pub each_swapped_out : (i : ℕ) (pairs : List (K × V)) → Each P pairs → Each P (swapped_out i pairs)
+    each_swapped_out i pairs each = go (last pairs) refl
+      where
+        go : (end : Option (K × V)) → last pairs ≡ end
+            → Each P (elim end [ some end ↦ take (length pairs - 1) (set pairs i end) | none ↦ [] ])
+        go none _ = tt
+        go (some end) is =
+            each_take (length pairs - 1) (set pairs i end)
+              (each_set pairs i end each (each_at pairs each (length pairs - 1) end is))
+
+    -- After `insert`. The map may go on holding a key that is equal to the new one.
+    pub each_inserted : (eq : K → K → Bool) (key : K) (value : V) (pairs : List (K × V)) → Each P pairs
+        → P (key, value) → ((other : K) → eq key other ≡ true → P (other, value))
+        → Each P (inserted eq key value pairs)
+    each_inserted eq key value pairs each new equal = go (place (eq key) (keys pairs)) refl
+      where
+        each_push : (pairs : List (K × V)) → Each P pairs → Each P (pairs ++ [ (key, value) ])
+        each_push [] _ = (new, tt)
+        each_push (_ ∷ rest) (one, more) = (one, each_push rest more)
+        each_changed : (i : ℕ) (pairs : List (K × V)) → Each P pairs
+            → ((stored : K) → get_elem? (keys pairs) i ≡ some stored → P (stored, value))
+            → Each P (with_value i value pairs)
+        each_changed _ [] _ _ = tt
+        each_changed zero (pair ∷ _) (_, more) it = (it pair.0 refl, more)
+        each_changed (suc i) (_ ∷ rest) (one, more) it = (one, each_changed i rest more it)
+        go : (found : Option ℕ) → place (eq key) (keys pairs) ≡ found
+            → Each P (elim found [ some i ↦ with_value i value pairs | none ↦ pairs ++ [ (key, value) ] ])
+        go none _ = each_push pairs each
+        go (some i) is =
+            let there = placed (eq key) (keys pairs) i is in
+            each_changed i pairs each
+              (λ stored at. subst (λ it. P (it, value)) (same_some (sym there.1 ∙ at)) (equal there.0 there.2))

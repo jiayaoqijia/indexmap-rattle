@@ -1,0 +1,9 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The laws of the traits' impls.
+from Rattle.core.specs.Lemmas.Traits.Hash use default_hasher
+from Rattle.core.specs.Traits.Hash use ByDefault, IsFixed, IsSeed, folding, its_word
+
+pub hasher-impl-SteadyHasher-for-FoldState-is_steady : IsFixed (ByDefault IsSeed folding its_word)
+hasher-impl-SteadyHasher-for-FoldState-is_steady = default_hasher

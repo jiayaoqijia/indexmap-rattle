@@ -1,0 +1,50 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The entries of a map, where each pair has the hash of its key. No caller of the crate has to read this.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.indexmap.specs.Lists use Apart, place
+from Rattle.indexmap.specs.Table use Hashes, Holds, IsVacant, code
+from Rattle.indexmap.types use entries-Entry
+from native.List use get_elem?, length
+from std.Bool use Bool, true
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+mod _ {K V : Type 0} where
+  -- The hash of each entry.
+  abbrev pub hashes_of : List (entries-Entry K V) → Hashes
+  hashes_of entries i = elim (get_elem? entries i) [ some entry ↦ some entry.hash | none ↦ none ]
+
+  abbrev pub pair_of : entries-Entry K V → K × V
+  pair_of entry = (entry.key, entry.value)
+
+  abbrev pub pairs_of : List (entries-Entry K V) → List (K × V)
+  pairs_of = map pair_of
+
+  -- The index of the entry whose key passes the test.
+  abbrev pub entry_place : (test : K → Bool) → List (entries-Entry K V) → Option ℕ
+  entry_place test = place (λ entry. test entry.key)
+
+  -- At most one key passes the test, and only one with this hash.
+  pub record Picks (test : K → Bool) (hash : ℕ) (entries : List (entries-Entry K V)) : Type 0 where
+    pub alone : (i j : ℕ) (one other : entries-Entry K V) → get_elem? entries i ≡ some one
+        → get_elem? entries j ≡ some other
+        → test one.key ≡ true
+        → test other.key ≡ true
+        → i ≡ j
+    pub hashed : (i : ℕ) (entry : entries-Entry K V) → get_elem? entries i ≡ some entry → test entry.key ≡ true
+        → entry.hash ≡ hash
+
+  -- A slot has the number of this entry.
+  abbrev pub IsSlotOf : (item : ℕ) → List (entries-Entry K V) → List ℕ → (at : ℕ) → Type 0
+  IsSlotOf item entries slots at =
+      (entry : entries-Entry K V) × (get_elem? entries item ≡ some entry)
+      × Holds slots at (code (length slots) entry.hash item)
+
+  -- Each entry has the hash of its key, and no two keys are equal.
+  pub record Sound (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (entries : List (entries-Entry K V)) : Type 0 where
+    pub hashed : (i : ℕ) (entry : entries-Entry K V) → get_elem? entries i ≡ some entry → hashes entry.key entry.hash
+    pub apart : Apart (λ one other. eq one.key other.key) entries

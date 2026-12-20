@@ -1,0 +1,368 @@
+// Copyright 2026 The indexmap-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The entries of a map in order, with the hash table that finds them.
+
+ghost { from native.List use get_elem?, set };
+
+use crate::table::{EMPTY, Table, slots_for, vacancy};
+use std::collections::{HashKey, HashQuery};
+use std::hash::Hash;
+use std::mem;
+
+#[derive(Drop)]
+pub(crate) struct Entry<K, V> {
+    pub(crate) key: K,
+    pub(crate) value: V,
+    pub(crate) hash: u64,
+}
+
+#[derive(Drop)]
+pub(crate) struct Entries<K, V> {
+    list: Vec<Entry<K, V>>,
+    table: Table,
+
+    ghost filed: { specs.table.Files (specs.hashes_of list) table.slots },
+}
+
+/// What a search finds: an entry and the slot that has its number, or a slot for a new entry.
+enum Probe {
+    Found { item: usize, at: usize },
+    Free { at: usize },
+}
+
+#[inline(always)]
+fn probe<K: HashKey<Q>, V, Q: HashQuery>(slots: &[u64], entries: &[Entry<K, V>], key: Q, hash: u64) -> Probe
+    requires ring { specs.table.IsRing slots.now }
+    requires filed { specs.table.Files (specs.hashes_of entries.now) slots.now }
+    requires picks { specs.Picks (specs.against Q-PartialEq.eq K-Borrow.borrowed key) hash entries.now }
+    ensures {
+        let test = specs.against Q-PartialEq.eq K-Borrow.borrowed key in
+        elim result [
+          | types.Found item at ↦
+              (specs.entry_place test entries.now ≡ Some item) × specs.IsSlotOf item entries.now slots.now at
+          | types.Free at ↦
+              (specs.entry_place test entries.now ≡ None) × specs.table.IsVacant slots.now hash at
+        ]
+    }
+{
+    let mask = slots.len() - 1;
+    let home = hash & mask as u64;
+    let high = hash - home;
+    let mut at = home as usize;
+    let mut free = slots.len();
+    'probe: loop {
+        let slot = slots[at];
+        // The entry's number, if the slot has the high bits of this hash.
+        let item = slot.wrapping_sub(high);
+        prove! { specs.table.IsRest slot (hash - hash % length slots.now) item };
+        if item < mask as u64 {
+            let item = item as usize;
+            if key.eq_at(entries[item].key.borrow()) {
+                return Probe::Found { item, at };
+            }
+        } else if slot == EMPTY {
+            return Probe::Free { at: if free <= mask { free } else { at } };
+        } else if slot == mask as u64 && free > mask {
+            free = at;
+        }
+        at = (at + 1) & mask;
+    }
+}
+
+impl<K, V> Entries<K, V> {
+    pub(crate) fn new() -> Entries<K, V>
+        ensures { result.list ≡ [] }
+    {
+        Entries { list: Vec::new(), table: Table::new() }
+    }
+
+    pub(crate) fn with_capacity(capacity: usize) -> Entries<K, V>
+        ensures { result.list ≡ [] }
+    {
+        if capacity == 0 {
+            return Entries::new();
+        }
+        let list = Vec::with_capacity(capacity);
+        let mut table = Table::new();
+        table.file(&list, slots_for(capacity));
+        Entries { list, table }
+    }
+
+    #[inline(always)]
+    pub(crate) fn list(&self) -> &[Entry<K, V>]
+        ensures { result.now ≡ self.now.list }
+    {
+        &self.list
+    }
+
+    #[inline]
+    pub(crate) fn into_list(self) -> Vec<Entry<K, V>>
+        ensures { result ≡ self.list }
+    {
+        self.list
+    }
+
+    /// Makes room for another number in the table, if there is none.
+    #[inline]
+    fn make_room(&mut self)
+        ensures { self.new.list ≡ self.old.list }
+        ensures room { 0 < self.new.table.room }
+    {
+        if self.table.room() == 0 {
+            self.grow();
+        }
+    }
+
+    fn grow(&mut self)
+        ensures { self.new.list ≡ self.old.list }
+        ensures room { 0 < self.new.table.room }
+    {
+        let count = slots_for(self.list.len() + self.list.len() / 2 + 1);
+        self.table.file(&self.list, count);
+    }
+
+    pub(crate) fn reserve(&mut self, additional: usize)
+        ensures { self.new.list ≡ self.old.list }
+    {
+        self.list.reserve(additional);
+        if self.table.room() < additional {
+            let count = slots_for(self.list.len() + additional);
+            self.table.file(&self.list, count);
+        }
+    }
+
+    /// Finds the entry of a key, and the slot that has its number.
+    #[inline(always)]
+    pub(crate) fn find<Q: HashQuery>(&self, key: Q, hash: u64) -> Option<(usize, usize)>
+    where
+        K: HashKey<Q>,
+        requires { 0 < length self.now.list }
+        requires picks { specs.Picks (specs.against Q-PartialEq.eq K-Borrow.borrowed key) hash self.now.list }
+        ensures {
+            let test = specs.against Q-PartialEq.eq K-Borrow.borrowed key in
+            elim result [
+              | Some found ↦
+                  (specs.entry_place test self.now.list ≡ Some found.0)
+                  × specs.IsSlotOf found.0 self.now.list self.now.table.slots found.1
+              | None ↦ specs.entry_place test self.now.list ≡ None
+            ]
+        }
+    {
+        match probe(self.table.slots(), &self.list, key, hash) {
+            Probe::Found { item, at } => Some((item, at)),
+            Probe::Free { at: _ } => None,
+        }
+    }
+
+    /// Sets the value of a key. It gives the index of the key, and the old value if there was one.
+    #[inline]
+    pub(crate) fn insert(&mut self, key: K, value: V, hash: u64) -> (usize, Option<V>)
+    where
+        K: Hash + Drop,
+        requires { specs.Picks (K-PartialEq.eq key) hash self.old.list }
+        ensures {
+            elim (specs.entry_place (K-PartialEq.eq key) self.old.list) [
+              | Some i ↦
+                  (entry : types.entries-Entry K V)
+                  × (get_elem? self.old.list i ≡ Some entry)
+                  × (result ≡ (i, Some entry.value))
+                  × (self.new.list ≡ set self.old.list i (record entry { value = value }))
+              | None ↦
+                  (result ≡ (length self.old.list, None))
+                  × (self.new.list ≡ self.old.list ++ [ record { key = key; value = value; hash = hash } ])
+            ]
+        }
+    {
+        self.make_room();
+        match probe::<_, _, &K>(self.table.slots(), &self.list, &key, hash) {
+            Probe::Found { item, at: _ } => {
+                let old = mem::replace(&mut self.list[item].value, value);
+                (item, Some(old))
+            }
+            Probe::Free { at } => {
+                let item = self.list.len();
+                self.table.fill(at, hash, item);
+                self.list.push(Entry { key, value, hash });
+                (item, None)
+            }
+        }
+    }
+
+    /// Adds an entry whose key isn't there. It gives the index.
+    #[inline]
+    pub(crate) fn push(&mut self, key: K, value: V, hash: u64) -> usize
+        ensures { result ≡ length self.old.list }
+        ensures after { self.new.list ≡ self.old.list ++ [ record { key = key; value = value; hash = hash } ] }
+    {
+        self.make_room();
+        let at = vacancy(self.table.slots(), hash);
+        let item = self.list.len();
+        self.table.fill(at, hash, item);
+        self.list.push(Entry { key, value, hash });
+        item
+    }
+
+    #[inline(always)]
+    pub(crate) fn pair(&self, item: usize) -> (&K, &V)
+        requires { item < length self.now.list }
+        ensures { get_elem? (specs.pairs_of self.now.list) item ≡ Some (specs.seen_pair result) }
+    {
+        let entry = &self.list[item];
+        (&entry.key, &entry.value)
+    }
+
+    #[inline(always)]
+    pub(crate) fn pair_mut(&mut self, item: usize) -> (&K, &mut V)
+        requires { item < length self.old.list }
+        ensures {
+            (entry : types.entries-Entry K V)
+            × (get_elem? self.old.list item ≡ Some entry)
+            × (entry.key ≡ result.0.now)
+            × (entry.value ≡ result.1.old)
+            × (self.new.list ≡ set self.old.list item (record entry { value = result.1.new }))
+        }
+    {
+        let entry = &mut self.list[item];
+        (&entry.key, &mut entry.value)
+    }
+
+    /// The slot with the number of this entry.
+    #[inline]
+    pub(crate) fn slot_of(&self, item: usize) -> usize
+        requires { item < length self.now.list }
+        ensures { specs.IsSlotOf item self.now.list self.now.table.slots result }
+    {
+        self.table.place(self.list[item].hash, item)
+    }
+
+    /// Takes an entry out, and the last one takes its place.
+    #[inline]
+    pub(crate) fn swap_out(&mut self, item: usize, at: usize) -> Entry<K, V>
+        requires { specs.IsSlotOf item self.old.list self.old.table.slots at }
+        ensures { get_elem? self.old.list item ≡ Some result }
+        ensures after { self.new.list ≡ specs.swapped_out item self.old.list }
+    {
+        self.table.erase(at);
+        let last = self.list.len() - 1;
+        if item != last {
+            self.table.rename(self.list[last].hash, last, item);
+        }
+        self.list.swap_remove(item)
+    }
+
+    /// Takes an entry out, and the later ones move down.
+    pub(crate) fn shift_out(&mut self, item: usize, at: usize) -> Entry<K, V>
+        requires { specs.IsSlotOf item self.old.list self.old.table.slots at }
+        ensures { get_elem? self.old.list item ≡ Some result }
+        ensures after { self.new.list ≡ specs.without item self.old.list }
+    {
+        self.table.erase(at);
+        let len = self.list.len();
+        let mut next = item + 1;
+        'shift: while next < len {
+            self.table.rename(self.list[next].hash, next, next - 1);
+            next += 1;
+        }
+        self.list.remove(item)
+    }
+
+    /// Takes the last entry out.
+    #[inline]
+    pub(crate) fn pop(&mut self) -> Option<Entry<K, V>>
+        ensures { result ≡ specs.last self.old.list }
+        ensures after { self.new.list ≡ take (length self.old.list - 1) self.old.list }
+    {
+        let len = self.list.len();
+        if len == 0 {
+            return None;
+        }
+        let at = self.slot_of(len - 1);
+        self.table.erase(at);
+        self.list.pop()
+    }
+
+    /// Only the first entries stay.
+    pub(crate) fn truncate(&mut self, len: usize)
+    where
+        K: Drop,
+        V: Drop,
+        ensures { self.new.list ≡ take len self.old.list }
+    {
+        let mut left = self.list.len();
+        'truncate: while len < left {
+            self.pop();
+            left -= 1;
+        }
+    }
+
+    pub(crate) fn clear(&mut self)
+    where
+        K: Drop,
+        V: Drop,
+        ensures { self.new.list ≡ [] }
+    {
+        if self.list.len() > 0 {
+            self.list.clear();
+            self.table.file_again(&self.list);
+        }
+    }
+
+    // ---- Another order
+
+    /// Two entries change places. One of them has a number in between that no entry has.
+    pub(crate) fn exchange(&mut self, one: usize, other: usize)
+        requires { one < length self.old.list × other < length self.old.list }
+        ensures {
+            (first : types.entries-Entry K V) × (second : types.entries-Entry K V)
+            × (get_elem? self.old.list one ≡ Some first)
+            × (get_elem? self.old.list other ≡ Some second)
+            × (self.new.list ≡ set (set self.old.list one second) other first)
+        }
+    {
+        if one != other {
+            self.make_room();
+            let spare = self.list.len();
+            let first = self.list[one].hash;
+            let second = self.list[other].hash;
+            self.table.rename(first, one, spare);
+            self.table.rename(second, other, one);
+            self.table.rename(first, spare, other);
+        }
+        self.list.swap(one, other);
+    }
+
+    /// An entry goes to another index, and those between move by 1.
+    pub(crate) fn relocate(&mut self, from: usize, to: usize)
+        requires { from < length self.old.list × to < length self.old.list }
+        ensures {
+            (entry : types.entries-Entry K V)
+            × (get_elem? self.old.list from ≡ Some entry)
+            × (self.new.list ≡ specs.with_item to entry (specs.without from self.old.list))
+        }
+    {
+        let entry = self.list.remove(from);
+        self.list.insert(to, entry);
+        self.table.file_again(&self.list);
+    }
+
+    pub(crate) fn reverse(&mut self)
+        ensures { self.new.list ≡ specs.reverse self.old.list }
+    {
+        self.list.reverse();
+        self.table.file_again(&self.list);
+    }
+
+    pub(crate) fn sort_keys(&mut self)
+    where
+        K: Ord,
+        ensures permutes { specs.sort.Permutes (record { old = self.old.list; new = self.new.list }) }
+        ensures {
+            specs.sort.Sorts (λ one other. K-Ord.cmp one.key other.key)
+              (record { old = self.old.list; new = self.new.list })
+        }
+    {
+        self.list.sort_by(|one: &Entry<K, V>, other: &Entry<K, V>| one.key.cmp(&other.key));
+        self.table.file_again(&self.list);
+    }
+}

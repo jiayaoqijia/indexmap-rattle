@@ -1,0 +1,802 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The methods of the entries.
+from RattleGenerated.Prelude use ThisTarget, min, ⊤
+mod Entries {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.indexmap.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, has_some
+use Rattle.alloc.specs.Vec as vec
+from Rattle.indexmap.crate.proofs.Closing use
+    closing, closing_after, closing_ends, closing_gap, closing_goes_on, closing_moved, closing_starts, gone_is, hash_at, hash_in, no_hash,
+    pop_hashes, push_hashes, set_hashes, swap_hashes
+from Rattle.indexmap.crate.proofs.Counting use entries_fit
+from Rattle.indexmap.crate.proofs.Exchanging use
+    Renames, exchange_files, first_filed, one_after, other_after, rest_after, second_filed
+from Rattle.indexmap.crate.proofs.Lists use at_map, first_at, first_past, length_with_item, placed, set_back, swapped_is
+from Rattle.indexmap.crate.proofs.Slots use code_is_filled, code_low, files_same, same_some, some_power, without_it
+from Rattle.indexmap.crate.proofs.Tables {𝓁} use written
+from Rattle.indexmap.crate.proofs.Walks use empties_most, empty_low
+from Rattle.core.specs.Sequences.Sort use Sorts
+from Rattle.indexmap.specs use IsSlotOf, entry_place, hashes_of, last, pair_of, swapped_out, with_item, without
+from Rattle.indexmap.specs.Table use Files, Hashes, Holds, IsPower, IsRing, IsVacant, code, empties, empty, with_at
+from Rattle.indexmap.types use Found, Free, entries-Entry, entries-Probe
+from RattleLanguage.Target use address_space
+from native.Bool use eqb
+from native.List use drop, get_elem?, get_or, get_elem?-eq-get_or, length, length-append, length-reverse, length-take, set, take, Perm-length-eq, take-take, take_of_length-le
+from native.Nat use pow-le-pow_right
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the invariant says
+
+-- An entry has a number, so there are slots. There are more of them than entries, by 1 at least.
+pub some_slots : {K V : Type 0} (list : List (entries-Entry K V)) (slots : List ℕ) → Files (hashes_of list) slots
+    → (item : ℕ) → item < length list → suc item < length slots
+some_slots list slots files item below =
+    let here = has_some list item below in files.below item here.0.hash (hash_at list item here.1)
+
+-- Far fewer than the memory has room for.
+pub few : {K V : Type 0} (list : List (entries-Entry K V)) (slots : List ℕ) (space : ℕ)
+    → (0 < length slots → IsRing slots)
+    → 2 * length slots < space
+    → space ≡ 2 ^ 64
+    → Files (hashes_of list) slots
+    → length list < 2 ^ 62
+few list slots space ring short space_is files =
+    let cases : (length list ≡ 0) ⊎ (0 < length list) = omega in
+    elim cases [
+      | inl nothing ↦ omega only (nothing)
+      | inr any ↦
+          let more = some_slots list slots files (length list - 1) (omega only (any)) in
+          go (ring (omega only (more))).power (omega only (more, any))
+    ]
+  where
+    go : IsPower (length slots) → length list < length slots → length list < 2 ^ 62
+    go (k, is) below =
+        let cases : (k ≤ 62) ⊎ (63 ≤ k) = omega in
+        elim cases [
+          | inl small ↦ omega only (below, is, pow-le-pow_right {n = 2} omega {i = k} {j = 62} small)
+          | inr large ↦
+              absurd (omega only (short, space_is, is, pow-le-pow_right {n = 2} omega {i = 63} {j = k} large))
+        ]
+
+mod _ {K V : Type 0} (list : List (entries-Entry K V)) (slots : List ℕ) (space : ℕ) (ring : 0 < length slots → IsRing slots)
+    (short : 2 * length slots < space) (space_is : space ≡ 2 ^ 64) (files : Files (hashes_of list) slots) (item at : ℕ)
+    (there : IsSlotOf item list slots at) where
+  fits : suc item < length slots
+  fits = some_slots list slots files item (at_bound list item there.1)
+
+  its_ring : IsRing slots
+  its_ring = ring (omega only (fits))
+
+  small : length slots < 2 ^ 64
+  small = omega only (short, space_is)
+
+  pub slot_is_filled : ¬ Holds slots at empty
+  slot_is_filled is_empty =
+      code_is_filled (length slots) (hashes_of list) slots (some_power (length slots) its_ring.power)
+        (empty_low (length slots) its_ring.power small) files item there.0.hash (hash_at list item there.1)
+        (same_some (sym there.2 ∙ is_empty))
+
+  -- The entry is gone.
+  pub gone_files : (after : List ℕ)
+      → ((hashes : Hashes) (slot : ℕ) → Files hashes slots → Holds slots at slot
+        → Files (with_at (slot % length slots) none hashes) after)
+      → Files (with_at item none (hashes_of list)) after
+  gone_files after erases =
+      subst (λ it. Files (with_at it none (hashes_of list)) after)
+        (code_low (length slots) there.0.hash item (omega only (fits)))
+        (erases (hashes_of list) (code (length slots) there.0.hash item) files there.2)
+
+other_than : (one other : ℕ) → other ≢ one → (one < other) ⊎ (other < one)
+other_than one other apart =
+    let cases : (one < other) ⊎ (other < one) ⊎ (other ≡ one) = omega in
+    elim cases [ | inl below ↦ inl below | inr (inl above) ↦ inr above | inr (inr same) ↦ absurd (apart same) ]
+
+plus_one : (n : ℕ) → n + 1 ≡ suc n
+plus_one n = omega
+
+mod _ {K V : Type 0} where
+  moved : {list other : List (entries-Entry K V)} {slots others : List ℕ} → list ≡ other → slots ≡ others
+      → Files (hashes_of other) others
+      → Files (hashes_of list) slots
+  moved {other} {slots} one two files =
+      subst (λ it. Files (hashes_of it) slots) (sym one) (subst (Files (hashes_of other)) (sym two) files)
+
+  all_hashes : (list : List (entries-Entry K V)) (i : ℕ) → i < length list → (hash : ℕ) × (hashes_of list i ≡ some hash)
+  all_hashes list i below = let here = has_some list i below in (here.0.hash, hash_at list i here.1)
+
+  -- The library takes the last entry in another way.
+  swaps_same : (list : List (entries-Entry K V)) (item : ℕ) (entry : entries-Entry K V) → item < length list
+      → vec.swap_remove list item entry ≡ swapped_out item list
+  swaps_same list item entry below =
+      sym (swapped_is list item (get_or list (length list - 1) entry)
+        (get_elem?-eq-get_or list entry {n = length list - 1} (omega only (below))))
+
+  last_hashes : (list : List (entries-Entry K V)) (item : ℕ) → item ≡ length list - 1 → item < length list → (i : ℕ)
+      → with_at item none (hashes_of list) i ≡ hashes_of (swapped_out item list) i
+  last_hashes list item is_last below i =
+      let here = has_some list (length list - 1) (omega only (below)) in
+      let changed = set list item here.0 in
+      let after : (i : ℕ) → hashes_of (swapped_out item list) i ≡ hash_in (get_elem? (take (length list - 1) changed) i) =
+        λ i. ap (λ it. hashes_of it i) (swapped_is list item here.0 here.1) in
+      let cases : (i < item) ⊎ (i ≡ item) ⊎ (item < i) = omega in
+      elim cases [
+        | inl before ↦
+            let other : i ≢ item = λ same. omega only (same, before) in
+            without_it (hashes_of list) item i other
+            ∙ sym
+              (after i
+              ∙ ap hash_in
+                (first_at changed (length list - 1) i (omega only (before, is_last)) ∙ at_set_other list item i here.0 other))
+        | inr (inl same) ↦
+            gone_is (hashes_of list) item i same
+            ∙ sym (after i ∙ ap hash_in (first_past changed (length list - 1) i (omega only (same, is_last))))
+        | inr (inr past) ↦
+            without_it (hashes_of list) item i (λ same. omega only (same, past))
+            ∙ no_hash list i (omega only (past, is_last))
+            ∙ sym (after i ∙ ap hash_in (first_past changed (length list - 1) i (omega only (past, is_last))))
+      ]
+
+  -- The last entry has the number `item` now.
+  swapped_files : (list : List (entries-Entry K V)) (item : ℕ) (end : entries-Entry K V) (from : ℕ) → from ≢ item
+      → item < length list
+      → from ≡ length list - 1
+      → get_elem? list from ≡ some end
+      → (erased : List ℕ) → Files (with_at item none (hashes_of list)) erased
+      → (renamed : List ℕ)
+      → ((hashes : Hashes) → Files hashes erased → hashes from ≡ some end.hash → hashes item ≡ none
+        → Files (with_at item (some end.hash) (with_at from none hashes)) renamed)
+      → Files (hashes_of (swapped_out item list)) renamed
+  swapped_files list item end from other below is there erased files renamed renames =
+      files_same (with_at item (some end.hash) (with_at from none (with_at item none (hashes_of list))))
+        (hashes_of (swapped_out item list))
+        (λ i.
+          ap (λ it. with_at item (some end.hash) (with_at it none (with_at item none (hashes_of list))) i) is
+          ∙ swap_hashes list item end (ap (get_elem? list) (sym is) ∙ there) (omega only (other_than item from other, below, is))
+            i)
+        (renames (with_at item none (hashes_of list)) files
+          (without_it (hashes_of list) item from other ∙ hash_at list from there) (gone_is (hashes_of list) item item refl))
+
+-- After `make_room` the next number is below those of the slots.
+room_for : {K V : Type 0} (list : List (entries-Entry K V)) (slots : List ℕ) {room : ℕ} → 0 < room
+    → room ≤ empties slots - 1
+    → (0 < length slots → IsRing slots)
+    → (space : ℕ) → 2 * length slots < space
+    → space ≡ 2 ^ 64
+    → Files (hashes_of list) slots
+    → (item : ℕ) → item ≡ length list → suc item < length slots
+room_for list slots room spare ring space short space_is files item is =
+    omega only
+      (entries_fit (hashes_of list) slots (ring (omega only (room, spare, empties_most slots)))
+        (omega only (short, space_is)) files (length list) (all_hashes list),
+        room, spare, is)
+
+abbrev Inside : ℕ → entries-Probe → Type 0
+Inside count (Found item _) = item < count
+Inside _ (Free _) = ⊤
+
+-- What the search finds is an entry.
+inside : {K V : Type 0} (test : K → Bool) (hash : ℕ) (entries : List (entries-Entry K V)) (slots : List ℕ)
+    (result : entries-Probe)
+    → (elim result [
+      | Found item at ↦ (entry_place test entries ≡ some item) × IsSlotOf item entries slots at
+      | Free at ↦ (entry_place test entries ≡ none) × IsVacant slots hash at
+    ])
+    → Inside (length entries) result
+inside _ _ entries _ (Found item _) says = at_bound entries item says.1.1
+inside _ _ _ _ (Free _) _ = tt
+
+pub entries-impl-Entries-K-V-grow-file-requires-clause-unnamed-1 :
+    needs.entries-impl-Entries-K-V-grow-file-requires-clause-unnamed-1-goal
+entries-impl-Entries-K-V-grow-file-requires-clause-unnamed-1 g known =
+    let list = known.args.self.old.list in
+    let slots = known.args.self.old.table.slots in
+    (known.slots_for-count.ensures.value.0,
+      omega only
+        (known.slots_for-count.ensures.value.1, ap length known.deref.ensures.value, known.len.ensures.value,
+          known.len-2.ensures.value,
+          few list slots (address_space known.target) known.ranges.self-table-invariant.ring
+            known.ranges.self-table-slots-facts.0 known.wide_words.address_space known.ranges.self-invariant.filed))
+
+pub entries-impl-Entries-K-V-reserve-file-requires-clause-unnamed-1 :
+    needs.entries-impl-Entries-K-V-reserve-file-requires-clause-unnamed-1-goal
+entries-impl-Entries-K-V-reserve-file-requires-clause-unnamed-1 g known =
+    let list = known.args.self.old.list in
+    let slots = known.args.self.old.table.slots in
+    (known.slots_for-count.ensures.value.0,
+      omega only
+        (known.slots_for-count.ensures.value.1, ap length known.deref.ensures.value, known.len.ensures.value,
+          ap length known.reserve.ensures.keeps,
+          few list slots (address_space known.target) known.ranges.self-table-invariant.ring
+            known.ranges.self-table-slots-facts.0 known.wide_words.address_space known.ranges.self-invariant.filed))
+
+pub entries-impl-Entries-K-V-find-probe-requires-clause-ring :
+    needs.entries-impl-Entries-K-V-find-probe-requires-clause-ring-goal
+entries-impl-Entries-K-V-find-probe-requires-clause-ring g known =
+    let self = known.args.self.now in
+    subst IsRing (sym known.slots.ensures.value)
+      (known.slots.ensures.ring
+        (omega only (some_slots self.list self.table.slots known.ranges.self-invariant.filed 0 known.requires.unnamed-1)))
+
+pub entries-impl-Entries-K-V-insert-in_bounds-value : needs.entries-impl-Entries-K-V-insert-in_bounds-value-goal
+entries-impl-Entries-K-V-insert-in_bounds-value g known =
+    omega only
+      (subst (Inside (length known.deref.result.now)) known.in-Found.is
+        (inside (g.K-PartialEq.eq known.args.key) known.args.hash known.deref.result.now known.slots.result.now
+          known.probe.result known.probe.ensures.value),
+        ap length known.deref.ensures.value, ap length known.deref_mut.ensures.before)
+
+pub entries-impl-Entries-K-V-insert-fill-requires-clause-unnamed-1 :
+    needs.entries-impl-Entries-K-V-insert-fill-requires-clause-unnamed-1-goal
+entries-impl-Entries-K-V-insert-fill-requires-clause-unnamed-1 g known =
+    let self = known.borrow-make_room.new in
+    let know = known.ranges-returned-self in
+    let ring =
+      know.self-table-invariant.ring
+        (omega only
+          (known.make_room.ensures.room, know.self-table-invariant.spare, empties_most self.table.slots)) in
+    (known.make_room.ensures.room,
+      omega only
+        (entries_fit (hashes_of self.list) self.table.slots ring
+          (omega only (know.self-table-slots-facts.0, known.wide_words.address_space)) know.self-invariant.filed
+          (length self.list) (all_hashes self.list),
+          known.make_room.ensures.room, know.self-table-invariant.spare, known.len-item.ensures.value))
+
+pub entries-impl-Entries-K-V-insert-invariant_of-self : needs.entries-impl-Entries-K-V-insert-invariant_of-self-goal
+entries-impl-Entries-K-V-insert-invariant_of-self g known =
+    let self = known.borrow-make_room.new in
+    let list = self.list in
+    let files = known.ranges-returned-self.self-invariant.filed in
+    elim known.match-probe.branch [
+      | inl way ↦
+          let old = way.element-value.value in
+          let item = way.in-Found.item in
+          let new = record old { value = way.borrow-replace.new } in
+          let there = ap (λ it. get_elem? it item) (sym way.deref_mut.ensures.before) ∙ way.element-value.is in
+          record {
+            filed =
+              moved
+                (way.self-list-is
+                ∙ written item new way.deref_mut.ensures.before way.deref_mut.ensures.after way.end-value)
+                (ap (λ it. it.slots) way.self-table-is)
+                (files_same (hashes_of list) (hashes_of (set list item new)) (set_hashes list item old new there refl)
+                  files);
+          }
+      | inr way ↦
+          let new : entries-Entry _ _ =
+            record { key = known.args.key; value = known.args.value; hash = known.args.hash } in
+          let count = way.len-item.ensures.value in
+          record {
+            filed =
+              moved (way.self-list-is ∙ way.push.ensures.value) (ap (λ it. it.slots) way.self-table-is)
+                (files_same (with_at (length list) (some known.args.hash) (hashes_of list)) (hashes_of (list ++ [ new ]))
+                  (push_hashes list new)
+                  (subst (λ it. Files (with_at it (some known.args.hash) (hashes_of list)) way.borrow-fill.new.slots) count
+                    (way.fill.ensures.unnamed-2 (hashes_of list) files
+                      (no_hash list way.len-item.result (omega only (count))))));
+          }
+    ]
+
+pub entries-impl-Entries-K-V-pair-returns : needs.entries-impl-Entries-K-V-pair-returns-goal
+entries-impl-Entries-K-V-pair-returns g known =
+    at_map pair_of known.args.self.now.list known.args.item known.element-value.value
+      (ap (λ it. get_elem? it known.args.item) (sym known.deref-entry.ensures.value) ∙ known.element-value.is)
+
+pub entries-impl-Entries-K-V-pair_mut-invariant_of-self :
+    needs.entries-impl-Entries-K-V-pair_mut-invariant_of-self-goal
+entries-impl-Entries-K-V-pair_mut-invariant_of-self g known =
+    let list = known.args.self.old.list in
+    let slots = known.args.self.old.table.slots in
+    let old = known.element-value.value in
+    let new = record old { value = known.borrow-value.new } in
+    let there = ap (λ it. get_elem? it known.args.item) (sym known.deref_mut-entry.ensures.before) ∙ known.element-value.is in
+    record {
+      filed =
+        subst (λ it. Files (hashes_of it) slots)
+          (sym
+            (written known.args.item new known.deref_mut-entry.ensures.before known.deref_mut-entry.ensures.after
+              (known.end-value ∙ ap (set known.deref_mut-entry.result.old known.args.item) known.end-entry)))
+          (files_same (hashes_of list) (hashes_of (set list known.args.item new))
+            (set_hashes list known.args.item old new there refl) known.ranges.self-invariant.filed);
+    }
+
+pub entries-impl-Entries-K-V-pair_mut-returns : needs.entries-impl-Entries-K-V-pair_mut-returns-goal
+entries-impl-Entries-K-V-pair_mut-returns g known =
+    let old = known.element-value.value in
+    let new = record old { value = known.borrow-value.new } in
+    (old,
+      ap (λ it. get_elem? it known.args.item) (sym known.deref_mut-entry.ensures.before) ∙ known.element-value.is,
+      refl, refl,
+      ap (λ it. it.list) known.end-self
+      ∙ written known.args.item new known.deref_mut-entry.ensures.before known.deref_mut-entry.ensures.after
+        (known.end-value ∙ ap (set known.deref_mut-entry.result.old known.args.item) known.end-entry))
+
+pub entries-impl-Entries-K-V-slot_of-returns : needs.entries-impl-Entries-K-V-slot_of-returns-goal
+entries-impl-Entries-K-V-slot_of-returns g known =
+    (known.element-value.value,
+      ap (λ it. get_elem? it known.args.item) (sym known.deref.ensures.value) ∙ known.element-value.is,
+      known.place.ensures.value)
+
+pub entries-impl-Entries-K-V-swap_out-erase-requires-clause-unnamed-1 :
+    needs.entries-impl-Entries-K-V-swap_out-erase-requires-clause-unnamed-1-goal
+entries-impl-Entries-K-V-swap_out-erase-requires-clause-unnamed-1 g known =
+    at_bound known.args.self.old.table.slots known.args.at known.requires.2
+
+pub entries-impl-Entries-K-V-shift_out-erase-requires-clause-unnamed-1 :
+    needs.entries-impl-Entries-K-V-shift_out-erase-requires-clause-unnamed-1-goal
+entries-impl-Entries-K-V-shift_out-erase-requires-clause-unnamed-1 g known =
+    at_bound known.args.self.old.table.slots known.args.at known.requires.2
+
+pub entries-impl-Entries-K-V-pop-erase-requires-clause-unnamed-1 :
+    needs.entries-impl-Entries-K-V-pop-erase-requires-clause-unnamed-1-goal
+entries-impl-Entries-K-V-pop-erase-requires-clause-unnamed-1 g known =
+    at_bound known.args.self.old.table.slots known.slot_of-at.result known.slot_of-at.ensures.value.2
+
+pub entries-impl-Entries-K-V-swap_out-erase-requires-clause-filled :
+    needs.entries-impl-Entries-K-V-swap_out-erase-requires-clause-filled-goal
+entries-impl-Entries-K-V-swap_out-erase-requires-clause-filled g known =
+    slot_is_filled known.args.self.old.list known.args.self.old.table.slots (address_space known.target)
+      known.ranges.self-table-invariant.ring known.ranges.self-table-slots-facts.0 known.wide_words.address_space
+      known.ranges.self-invariant.filed known.args.item known.args.at known.requires
+
+pub entries-impl-Entries-K-V-shift_out-erase-requires-clause-filled :
+    needs.entries-impl-Entries-K-V-shift_out-erase-requires-clause-filled-goal
+entries-impl-Entries-K-V-shift_out-erase-requires-clause-filled g known =
+    slot_is_filled known.args.self.old.list known.args.self.old.table.slots (address_space known.target)
+      known.ranges.self-table-invariant.ring known.ranges.self-table-slots-facts.0 known.wide_words.address_space
+      known.ranges.self-invariant.filed known.args.item known.args.at known.requires
+
+pub entries-impl-Entries-K-V-pop-erase-requires-clause-filled :
+    needs.entries-impl-Entries-K-V-pop-erase-requires-clause-filled-goal
+entries-impl-Entries-K-V-pop-erase-requires-clause-filled g known =
+    slot_is_filled known.args.self.old.list known.args.self.old.table.slots (address_space known.target)
+      known.ranges.self-table-invariant.ring known.ranges.self-table-slots-facts.0 known.wide_words.address_space
+      known.ranges.self-invariant.filed (known.len-len.result - 1) known.slot_of-at.result known.slot_of-at.ensures.value
+
+-- The list without its last entry, and the table without its number.
+pub entries-impl-Entries-K-V-pop-invariant_of-self : needs.entries-impl-Entries-K-V-pop-invariant_of-self-goal
+entries-impl-Entries-K-V-pop-invariant_of-self g known =
+    let list = known.args.self.old.list in
+    let gone =
+      gone_files list known.args.self.old.table.slots (address_space known.target)
+        known.ranges.self-table-invariant.ring known.ranges.self-table-slots-facts.0 known.wide_words.address_space
+        known.ranges.self-invariant.filed (known.len-len.result - 1) known.slot_of-at.result
+        known.slot_of-at.ensures.value known.borrow-erase.new.slots known.erase.ensures.unnamed-2 in
+    record {
+      filed =
+        subst (λ it. Files (hashes_of it) known.borrow-erase.new.slots) (sym known.pop.ensures.rest)
+          (files_same (with_at (length list - 1) none (hashes_of list)) (hashes_of (take (length list - 1) list))
+            (pop_hashes list)
+            (subst (λ it. Files (with_at (it - 1) none (hashes_of list)) known.borrow-erase.new.slots)
+              known.len-len.ensures.value gone));
+    }
+
+-- ---- An entry goes, and the last one takes its place
+
+-- The table after its slot is gone.
+mod _ {K V : Type 0} (list : List (entries-Entry K V)) (slots erased : List ℕ) (space : ℕ)
+    (ring : 0 < length slots → IsRing slots) (short : 2 * length slots < space) (space_is : space ≡ 2 ^ 64)
+    (files : Files (hashes_of list) slots) (item at : ℕ) (there : IsSlotOf item list slots at)
+    (erases : (hashes : Hashes) (slot : ℕ) → Files hashes slots → Holds slots at slot
+      → Files (with_at (slot % length slots) none hashes) erased) where
+  abbrev without_one : Hashes
+  without_one = with_at item none (hashes_of list)
+
+  erased_files : Files without_one erased
+  erased_files = gone_files list slots space ring short space_is files item at there erased erases
+
+  swap_filed : (last : ℕ) (end : entries-Entry K V) → last ≢ item → get_elem? list last ≡ some end
+      → (hashes : Hashes) × Files hashes erased × (hashes last ≡ some end.hash)
+  swap_filed last end other there =
+      (without_one, erased_files, without_it (hashes_of list) item last other ∙ hash_at list last there)
+
+pub entries-impl-Entries-K-V-swap_out-rename-requires-clause-unnamed-1 :
+    needs.entries-impl-Entries-K-V-swap_out-rename-requires-clause-unnamed-1-goal
+entries-impl-Entries-K-V-swap_out-rename-requires-clause-unnamed-1 g known =
+    let self = known.args.self.old in
+    let here = known.requires in
+    omega only
+      (known.erase.ensures.size,
+        some_slots self.list self.table.slots known.ranges.self-invariant.filed known.args.item
+          (at_bound self.list known.args.item here.1))
+
+pub entries-impl-Entries-K-V-swap_out-rename-requires-clause-filed :
+    needs.entries-impl-Entries-K-V-swap_out-rename-requires-clause-filed-goal
+entries-impl-Entries-K-V-swap_out-rename-requires-clause-filed g known =
+    swap_filed known.args.self.old.list known.args.self.old.table.slots known.borrow-erase.new.slots
+      (address_space known.target) known.ranges.self-table-invariant.ring known.ranges.self-table-slots-facts.0
+      known.wide_words.address_space known.ranges.self-invariant.filed known.args.item known.args.at known.requires
+      known.erase.ensures.unnamed-2
+      known.last.result known.element-value.value (λ same. known.if-item-last.is (sym same))
+      (ap (λ it. get_elem? it known.last.result) (sym known.deref.ensures.value) ∙ known.element-value.is)
+
+pub entries-impl-Entries-K-V-swap_out-swap_remove-allowed :
+    needs.entries-impl-Entries-K-V-swap_out-swap_remove-allowed-goal
+entries-impl-Entries-K-V-swap_out-swap_remove-allowed g known past =
+    absurd (omega only (past, at_bound known.args.self.old.list known.args.item known.requires.1))
+
+pub entries-impl-Entries-K-V-swap_out-invariant_of-self :
+    needs.entries-impl-Entries-K-V-swap_out-invariant_of-self-goal
+entries-impl-Entries-K-V-swap_out-invariant_of-self g known =
+    let list = known.args.self.old.list in
+    let item = known.args.item in
+    let here = at_bound list item known.requires.1 in
+    let files = erased_files known.args.self.old.list known.args.self.old.table.slots known.borrow-erase.new.slots
+        (address_space known.target) known.ranges.self-table-invariant.ring known.ranges.self-table-slots-facts.0
+        known.wide_words.address_space known.ranges.self-invariant.filed known.args.item known.args.at known.requires
+        known.erase.ensures.unnamed-2 in
+    let count : known.last.result ≡ length list - 1 = known.last.is ∙ ap (λ it. it - 1) known.len.ensures.value in
+    elim known.if-item-last.branch [
+      | inl way ↦
+          let end = way.element-value.value in
+          let there : get_elem? list known.last.result ≡ some end =
+            ap (λ it. get_elem? it known.last.result) (sym way.deref.ensures.value) ∙ way.element-value.is in
+          record {
+            filed =
+              moved
+                (known.swap_remove.ensures.rest ∙ swaps_same list item known.swap_remove.result here)
+                (ap (λ it. it.slots) way.self-table-is)
+                (swapped_files list item end known.last.result (λ same. way.if-item-last.is (sym same)) here count there
+                  known.borrow-erase.new.slots files way.borrow-rename.new.slots way.rename.ensures.unnamed-2);
+          }
+      | inr way ↦
+          record {
+            filed =
+              moved
+                (known.swap_remove.ensures.rest ∙ swaps_same list item known.swap_remove.result here)
+                (ap (λ it. it.slots) way.self-table-is)
+                (files_same (with_at item none (hashes_of list)) (hashes_of (swapped_out item list))
+                  (last_hashes list item (way.if-item-last.is ∙ count) here) files);
+          }
+    ]
+
+pub entries-impl-Entries-K-V-swap_out-returns-clause-after :
+    needs.entries-impl-Entries-K-V-swap_out-returns-clause-after-goal
+entries-impl-Entries-K-V-swap_out-returns-clause-after g known =
+    ap (λ it. it.list) known.end-self ∙ known.swap_remove.ensures.rest
+    ∙ swaps_same known.args.self.old.list known.args.item known.swap_remove.result
+      (at_bound known.args.self.old.list known.args.item known.requires.1)
+
+-- ---- An entry goes, and the later ones move down
+
+pub entries-impl-Entries-K-V-shift_out-overflow_add-next :
+    needs.entries-impl-Entries-K-V-shift_out-overflow_add-next-goal
+entries-impl-Entries-K-V-shift_out-overflow_add-next g known =
+    let self = known.args.self.old in
+    omega only
+      (at_bound self.list known.args.item known.requires.1, known.wide_words.address_space,
+        few self.list self.table.slots (address_space known.target) known.ranges.self-table-invariant.ring
+          known.ranges.self-table-slots-facts.0 known.wide_words.address_space known.ranges.self-invariant.filed)
+
+pub entries-impl-Entries-K-V-shift_out-shift-init : needs.entries-impl-Entries-K-V-shift_out-shift-init-goal
+entries-impl-Entries-K-V-shift_out-shift-init g known =
+    let self = known.args.self.old in
+    let item = known.args.item in
+    let files = erased_files known.args.self.old.list known.args.self.old.table.slots known.borrow-erase.new.slots
+        (address_space known.target) known.ranges.self-table-invariant.ring known.ranges.self-table-slots-facts.0
+        known.wide_words.address_space known.ranges.self-invariant.filed known.args.item known.args.at known.requires
+        known.erase.ensures.unnamed-2 in
+    let next_is : known.next.result ≡ suc item = known.next.is ∙ plus_one item in
+    (refl, known.len-len.ensures.value, omega only (next_is),
+      omega only (next_is, at_bound self.list item known.requires.1), known.erase.ensures.size,
+      subst (λ it. Files (closing item it (hashes_of self.list)) known.borrow-erase.new.slots) (sym next_is)
+        (files_same (with_at item none (hashes_of self.list)) (closing item (suc item) (hashes_of self.list))
+          (closing_starts item (hashes_of self.list)) files))
+
+pub entries-impl-Entries-K-V-shift_out-rename-requires-clause-unnamed-1 :
+    needs.entries-impl-Entries-K-V-shift_out-rename-requires-clause-unnamed-1-goal
+entries-impl-Entries-K-V-shift_out-rename-requires-clause-unnamed-1 g known =
+    let self = known.args.self.old in
+    let (_, _, gap, short, size, _) = known.shift.invariant in
+    omega only
+      (gap, short, size,
+        some_slots self.list self.table.slots known.ranges.self-invariant.filed (length self.list - 1)
+          (omega only (gap, short)))
+
+pub entries-impl-Entries-K-V-shift_out-shift-preserved :
+    needs.entries-impl-Entries-K-V-shift_out-shift-preserved-goal
+entries-impl-Entries-K-V-shift_out-shift-preserved g known =
+    let list = known.args.self.old.list in
+    let item = known.args.item in
+    let next = known.shift.next in
+    let before = known.shift.invariant in
+    let there : get_elem? list next ≡ some known.element-value.value =
+      ap (λ it. get_elem? it next) (sym known.deref.ensures.value) ∙ known.element-value.is in
+    let is = hash_at list next there in
+    let hash = known.element-value.value.hash in
+    let next_is : known.next-2.result ≡ suc next = known.next-2.is ∙ plus_one next in
+    (refl, before.1, omega only (before.2, next_is),
+      omega only (next_is, known.shift-test.is, before.1), known.rename.ensures.size ∙ before.4,
+      subst (λ it. Files (closing item it (hashes_of list)) known.borrow-rename.new.slots) (sym next_is)
+        (files_same (with_at (next - 1) (some hash) (with_at next none (closing item next (hashes_of list))))
+          (closing item (suc next) (hashes_of list)) (closing_goes_on item next hash (hashes_of list) before.2 is)
+          (known.rename.ensures.unnamed-2 (closing item next (hashes_of list)) before.5
+            (closing_after item next (hashes_of list) next before.2 omega ∙ is)
+            (closing_gap item next (hashes_of list) (next - 1) (omega only (before.2)) (omega only (before.2))))))
+
+pub entries-impl-Entries-K-V-shift_out-invariant_of-self :
+    needs.entries-impl-Entries-K-V-shift_out-invariant_of-self-goal
+entries-impl-Entries-K-V-shift_out-invariant_of-self g known =
+    let list = known.args.self.old.list in
+    let item = known.args.item in
+    let before = known.shift.invariant in
+    let ends : known.shift.next ≡ length list = omega only (before.1, before.3, known.shift-test.is) in
+    record {
+      filed =
+        moved (known.remove.ensures.rest ∙ ap (λ it. take item list ++ drop it list) (plus_one item)) refl
+          (files_same (closing item known.shift.next (hashes_of list)) (hashes_of (without item list))
+            (closing_ends list item known.shift.next before.2 ends) before.5);
+    }
+
+-- ---- Only the first ones stay
+
+pub entries-impl-Entries-K-V-truncate-truncate-init : needs.entries-impl-Entries-K-V-truncate-truncate-init-goal
+entries-impl-Entries-K-V-truncate-truncate-init g known =
+    let list = known.args.self.old.list in
+    let count = known.len-left.ensures.value in
+    (sym (take_of_length-le list {i = known.len-left.result} (omega only (count))), omega only (count), inr count)
+
+pub entries-impl-Entries-K-V-truncate-truncate-preserved :
+    needs.entries-impl-Entries-K-V-truncate-truncate-preserved-goal
+entries-impl-Entries-K-V-truncate-truncate-preserved g known =
+    let list = known.args.self.old.list in
+    let (is, short, _) = known.truncate.invariant in
+    let next = known.truncate.left - 1 in
+    let length_is : length known.truncate.self.list ≡ known.truncate.left =
+      ap length is ∙ length-take known.truncate.left list ∙ omega only (short) in
+    (known.pop.ensures.after ∙ ap (λ it. take (it - 1) known.truncate.self.list) length_is ∙ ap (take next) is
+      ∙ take-take next known.truncate.left list
+      ∙ ap (λ it. take it list) (let same : min next known.truncate.left ≡ known.left.result = omega only (known.left.is) in same),
+      omega only (short, known.left.is), inl (omega only (known.truncate-test.is, known.left.is)))
+
+pub entries-impl-Entries-K-V-truncate-returns : needs.entries-impl-Entries-K-V-truncate-returns-goal
+entries-impl-Entries-K-V-truncate-returns g known =
+    let list = known.args.self.old.list in
+    let (is, short, way) = known.truncate.invariant in
+    ap (λ it. it.list) known.end-self ∙ is
+    ∙ elim way [
+      | inl past ↦ ap (λ it. take it list) (omega only (past, known.truncate-test.is))
+      | inr all ↦
+          take_of_length-le list {i = known.truncate.left} (omega only (all))
+          ∙ sym (take_of_length-le list {i = known.args.len} (omega only (all, known.truncate-test.is)))
+    ]
+-- ---- An entry comes whose key isn't there
+
+pub entries-impl-Entries-K-V-push-fill-requires-clause-unnamed-1 :
+    needs.entries-impl-Entries-K-V-push-fill-requires-clause-unnamed-1-goal
+entries-impl-Entries-K-V-push-fill-requires-clause-unnamed-1 g known =
+    let self = known.borrow-make_room.new in
+    let know = known.ranges-returned-self in
+    (known.make_room.ensures.room,
+      room_for self.list self.table.slots known.make_room.ensures.room know.self-table-invariant.spare
+        know.self-table-invariant.ring (address_space known.target) know.self-table-slots-facts.0
+        known.wide_words.address_space know.self-invariant.filed known.len-item.result known.len-item.ensures.value)
+
+pub entries-impl-Entries-K-V-push-invariant_of-self : needs.entries-impl-Entries-K-V-push-invariant_of-self-goal
+entries-impl-Entries-K-V-push-invariant_of-self g known =
+    let list = known.borrow-make_room.new.list in
+    let new : entries-Entry _ _ =
+      record { key = known.args.key; value = known.args.value; hash = known.args.hash } in
+    let count = known.len-item.ensures.value in
+    record {
+      filed =
+        moved known.push.ensures.value refl
+          (files_same (with_at (length list) (some known.args.hash) (hashes_of list)) (hashes_of (list ++ [ new ]))
+            (push_hashes list new)
+            (subst (λ it. Files (with_at it (some known.args.hash) (hashes_of list)) known.borrow-fill.new.slots) count
+              (known.fill.ensures.unnamed-2 (hashes_of list) known.ranges-returned-self.self-invariant.filed
+                (no_hash list known.len-item.result (omega only (count))))));
+    }
+
+-- ---- Two entries change places
+
+pub entries-impl-Entries-K-V-exchange-rename-requires-clause-unnamed-1 :
+    needs.entries-impl-Entries-K-V-exchange-rename-requires-clause-unnamed-1-goal
+entries-impl-Entries-K-V-exchange-rename-requires-clause-unnamed-1 g known =
+    let self = known.borrow-make_room.new in
+    let know = known.ranges-returned-self in
+    room_for self.list self.table.slots known.make_room.ensures.room know.self-table-invariant.spare
+      know.self-table-invariant.ring (address_space known.target) know.self-table-slots-facts.0
+      known.wide_words.address_space know.self-invariant.filed known.len-spare.result known.len-spare.ensures.value
+
+-- What is at two indices, and where the number in between is.
+mod _ {K V : Type 0} {list shown shown_too : List (entries-Entry K V)} {one other spare : ℕ}
+    {first second : entries-Entry K V} (is : list ≡ shown) (is_too : list ≡ shown_too) (spare_is : spare ≡ length list)
+    (one_is : get_elem? shown one ≡ some first) (other_is : get_elem? shown_too other ≡ some second) where
+  at_one : get_elem? list one ≡ some first
+  at_one = ap (λ it. get_elem? it one) is ∙ one_is
+
+  at_other : get_elem? list other ≡ some second
+  at_other = ap (λ it. get_elem? it other) is_too ∙ other_is
+
+  one_not_spare : one ≢ spare
+  one_not_spare same = omega only (same, spare_is, at_bound list one at_one)
+
+  other_not_spare : other ≢ spare
+  other_not_spare same = omega only (same, spare_is, at_bound list other at_other)
+
+  no_spare : hashes_of list spare ≡ none
+  no_spare = no_hash list spare (omega only (spare_is))
+
+pub entries-impl-Entries-K-V-exchange-rename-then-one-other-requires-clause-filed :
+    needs.entries-impl-Entries-K-V-exchange-rename-then-one-other-requires-clause-filed-goal
+entries-impl-Entries-K-V-exchange-rename-then-one-other-requires-clause-filed g known =
+    let is_one = sym known.deref-first.ensures.value in
+    let is_other = sym known.deref-second.ensures.value in
+    let spare_is = known.len-spare.ensures.value in
+    let there = known.element-value.is in
+    let there_too = known.element-value-2.is in
+    first_filed (hashes_of known.borrow-make_room.new.list) known.args.one known.args.other known.len-spare.result
+      known.element-value.value.hash known.element-value-2.value.hash known.if-one-other.is
+      (one_not_spare is_one is_other spare_is there there_too) (other_not_spare is_one is_other spare_is there there_too)
+      (hash_at known.borrow-make_room.new.list known.args.one (at_one is_one is_other spare_is there there_too))
+      (hash_at known.borrow-make_room.new.list known.args.other (at_other is_one is_other spare_is there there_too))
+      (no_spare is_one is_other spare_is there there_too)
+      known.borrow-make_room.new.table.slots known.borrow-rename.new.slots
+      known.ranges-returned-self.self-invariant.filed
+      known.rename.ensures.unnamed-2
+
+pub entries-impl-Entries-K-V-exchange-rename-then-one-other-2-requires-clause-filed :
+    needs.entries-impl-Entries-K-V-exchange-rename-then-one-other-2-requires-clause-filed-goal
+entries-impl-Entries-K-V-exchange-rename-then-one-other-2-requires-clause-filed g known =
+    let list = known.borrow-make_room.new.list in
+    let is_one = sym known.deref-first.ensures.value in
+    let is_other = sym known.deref-second.ensures.value in
+    let spare_is = known.len-spare.ensures.value in
+    let there = known.element-value.is in
+    let there_too = known.element-value-2.is in
+    second_filed (hashes_of list) known.args.one known.args.other known.len-spare.result
+      known.element-value.value.hash known.element-value-2.value.hash known.if-one-other.is
+      (one_not_spare is_one is_other spare_is there there_too) (other_not_spare is_one is_other spare_is there there_too)
+      (hash_at list known.args.one (at_one is_one is_other spare_is there there_too))
+      (hash_at list known.args.other (at_other is_one is_other spare_is there there_too))
+      (no_spare is_one is_other spare_is there there_too)
+      known.borrow-make_room.new.table.slots known.borrow-rename.new.slots
+      known.ranges-returned-self.self-invariant.filed
+      known.rename.ensures.unnamed-2 known.borrow-rename-then-one-other.new.slots
+      known.rename-then-one-other.ensures.unnamed-2
+
+pub entries-impl-Entries-K-V-exchange-invariant_of-self :
+    needs.entries-impl-Entries-K-V-exchange-invariant_of-self-goal
+entries-impl-Entries-K-V-exchange-invariant_of-self g known =
+    let (x, y, there, there_too, after) = known.swap.ensures.value in
+    elim known.if-one-other.branch [
+      | inl way ↦
+          let list = way.borrow-make_room.new.list in
+          let same_list : list ≡ known.deref_mut.result.old = sym way.self-list-is ∙ sym known.deref_mut.ensures.before in
+          let spare_is = way.len-spare.ensures.value in
+          let one_is = at_one same_list same_list spare_is there there_too in
+          let other_is = at_other same_list same_list spare_is there there_too in
+          let first_is : way.element-value.value ≡ x =
+            same_some (sym way.element-value.is ∙ ap (λ it. get_elem? it known.args.one) way.deref-first.ensures.value ∙ one_is) in
+          let second_is : way.element-value-2.value ≡ y =
+            same_some
+              (sym way.element-value-2.is ∙ ap (λ it. get_elem? it known.args.other) way.deref-second.ensures.value
+              ∙ other_is) in
+          record {
+            filed =
+              moved
+                (sym known.deref_mut.ensures.after ∙ after
+                ∙ ap (λ it. set (set it known.args.one y) known.args.other x) (sym same_list))
+                (ap (λ it. it.slots) way.self-table-is)
+                (exchange_files (hashes_of list) known.args.one known.args.other way.len-spare.result
+                  way.element-value.value.hash way.element-value-2.value.hash way.if-one-other.is
+                  (one_not_spare same_list same_list spare_is there there_too)
+                  (other_not_spare same_list same_list spare_is there there_too)
+                  (hash_at list known.args.one one_is ∙ ap (λ it. some it.hash) (sym first_is))
+                  (hash_at list known.args.other other_is ∙ ap (λ it. some it.hash) (sym second_is))
+                  (no_spare same_list same_list spare_is there there_too)
+                  way.borrow-make_room.new.table.slots way.borrow-rename.new.slots
+                  way.ranges-returned-self.self-invariant.filed
+                  way.rename.ensures.unnamed-2 way.borrow-rename-then-one-other.new.slots
+                  way.rename-then-one-other.ensures.unnamed-2 way.borrow-rename-then-one-other-2.new.slots
+                  way.rename-then-one-other-2.ensures.unnamed-2
+                  (hashes_of (set (set list known.args.one y) known.args.other x))
+                  (one_after list known.args.one known.args.other x y way.if-one-other.is one_is other_is
+                  ∙ ap (λ it. some it.hash) (sym second_is))
+                  (other_after list known.args.one known.args.other x y way.if-one-other.is one_is other_is
+                  ∙ ap (λ it. some it.hash) (sym first_is))
+                  (rest_after list known.args.one known.args.other x y way.if-one-other.is one_is other_is));
+          }
+      | inr way ↦
+          let list = known.deref_mut.result.old in
+          record {
+            filed =
+              moved
+                (sym known.deref_mut.ensures.after ∙ after
+                ∙ ap (λ it. set (set list it y) known.args.other x) way.if-one-other.is
+                ∙ set_back list known.args.other x y (ap (get_elem? list) (sym way.if-one-other.is) ∙ there)
+                ∙ known.deref_mut.ensures.before ∙ way.self-list-is)
+                (ap (λ it. it.slots) way.self-table-is) known.ranges.self-invariant.filed;
+          }
+    ]
+
+pub entries-impl-Entries-K-V-exchange-returns : needs.entries-impl-Entries-K-V-exchange-returns-goal
+entries-impl-Entries-K-V-exchange-returns g known =
+    let (x, y, there, there_too, after) = known.swap.ensures.value in
+    let same_list : known.args.self.old.list ≡ known.deref_mut.result.old =
+      elim known.if-one-other.branch [
+        | inl way ↦ sym way.make_room.ensures.value ∙ sym way.self-list-is ∙ sym known.deref_mut.ensures.before
+        | inr way ↦ sym way.self-list-is ∙ sym known.deref_mut.ensures.before
+      ] in
+    (x, y, ap (λ it. get_elem? it known.args.one) same_list ∙ there,
+      ap (λ it. get_elem? it known.args.other) same_list ∙ there_too,
+      ap (λ it. it.list) known.end-self ∙ sym known.deref_mut.ensures.after ∙ after
+      ∙ ap (λ it. set (set it known.args.one y) known.args.other x) (sym same_list))
+
+-- ---- The entries in another order
+
+few_enough : {K V : Type 0} (list shown new : List (entries-Entry K V)) (slots : List ℕ) (space : ℕ)
+    → (0 < length slots → IsRing slots)
+    → 2 * length slots < space
+    → space ≡ 2 ^ 64
+    → Files (hashes_of list) slots
+    → shown ≡ new
+    → length new ≡ length list
+    → length shown ≤ 5 * 2 ^ 60
+few_enough list shown new slots space ring short space_is files is same =
+    omega only (few list slots space ring short space_is files, ap length is, same)
+
+pub entries-impl-Entries-K-V-relocate-file_again-requires :
+    needs.entries-impl-Entries-K-V-relocate-file_again-requires-goal
+entries-impl-Entries-K-V-relocate-file_again-requires g known =
+    let self = known.args.self.old in
+    few_enough self.list known.deref.result.now known.borrow-insert.new self.table.slots (address_space known.target)
+      known.ranges.self-table-invariant.ring known.ranges.self-table-slots-facts.0 known.wide_words.address_space
+      known.ranges.self-invariant.filed known.deref.ensures.value
+      (ap length known.insert.ensures.value
+      ∙ length_with_item known.args.to known.remove-entry.result known.borrow-remove.new
+      ∙ omega only (known.remove-entry.ensures.len))
+
+pub entries-impl-Entries-K-V-relocate-returns : needs.entries-impl-Entries-K-V-relocate-returns-goal
+entries-impl-Entries-K-V-relocate-returns g known =
+    let list = known.args.self.old.list in
+    let from = known.args.from in
+    let rest : known.borrow-remove.new ≡ without from list =
+      known.remove-entry.ensures.rest ∙ ap (λ it. take from list ++ drop it list) (plus_one from) in
+    (known.remove-entry.result, known.remove-entry.ensures.value,
+      ap (λ it. it.list) known.end-self ∙ known.insert.ensures.value
+      ∙ ap (with_item known.args.to known.remove-entry.result) rest)
+
+pub entries-impl-Entries-K-V-reverse-file_again-requires :
+    needs.entries-impl-Entries-K-V-reverse-file_again-requires-goal
+entries-impl-Entries-K-V-reverse-file_again-requires g known =
+    let self = known.args.self.old in
+    few_enough self.list known.deref.result.now known.borrow-deref_mut.new self.table.slots (address_space known.target)
+      known.ranges.self-table-invariant.ring known.ranges.self-table-slots-facts.0 known.wide_words.address_space
+      known.ranges.self-invariant.filed known.deref.ensures.value
+      (ap length (sym known.deref_mut.ensures.after ∙ known.reverse.ensures.value)
+      ∙ length-reverse known.deref_mut.result.old ∙ ap length known.deref_mut.ensures.before)
+
+pub entries-impl-Entries-K-V-sort_keys-file_again-requires :
+    needs.entries-impl-Entries-K-V-sort_keys-file_again-requires-goal
+entries-impl-Entries-K-V-sort_keys-file_again-requires g known =
+    let self = known.args.self.old in
+    few_enough self.list known.deref.result.now known.borrow-deref_mut.new self.table.slots (address_space known.target)
+      known.ranges.self-table-invariant.ring known.ranges.self-table-slots-facts.0 known.wide_words.address_space
+      known.ranges.self-invariant.filed known.deref.ensures.value
+      (ap length (sym known.deref_mut.ensures.after) ∙ sym (Perm-length-eq known.sort_by.ensures.permutes)
+      ∙ ap length known.deref_mut.ensures.before)
+
+pub entries-impl-Entries-K-V-sort_keys-returns-clause-unnamed-2 :
+    needs.entries-impl-Entries-K-V-sort_keys-returns-clause-unnamed-2-goal
+entries-impl-Entries-K-V-sort_keys-returns-clause-unnamed-2 g known =
+    subst
+      (Sorts (λ (one other : entries-Entry g.K.Value g.V.Value). g.K-Ord.cmp one.key other.key))
+      (ap (λ it. record { old = it; new = known.deref_mut.result.new }) known.deref_mut.ensures.before
+      ∙ ap (λ it. record { old = known.args.self.old.list; new = it })
+        (known.deref_mut.ensures.after ∙ sym (ap (λ it. it.list) known.end-self)))
+      (known.sort_by.ensures.sorts (λ one other. g.K-Ord.cmp one.key other.key)
+        (record { antisymm = λ x y. g.K-Ord.total.antisymm x.key y.key;
+          trans = λ x y z. g.K-Ord.total.trans x.key y.key z.key;
+          congr = λ x y z. g.K-Ord.total.congr x.key y.key z.key; },
+          λ it arguments result after reaches gives.
+            let is = gives.lower.self-returns ∙ gives.lower.cmp.ensures in
+            (λ less. sym is ∙ less, λ less. is ∙ less)))

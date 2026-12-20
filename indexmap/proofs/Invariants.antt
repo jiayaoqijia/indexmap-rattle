@@ -1,0 +1,98 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.indexmap.crate.given {𝓁} as asked_for
+from Rattle.indexmap.crate.proofs.Probing use Passed, filed_same
+from Rattle.indexmap.crate.proofs.Closing use closing
+from Rattle.indexmap.specs use TakesSome, against, hashes_of, inserted_all
+from Rattle.indexmap.specs.Table use Files, Holds, IsPower, IsVacant, Leads, code, empties, empty, gap, spot
+from native.List use length, take
+from std.List use []
+from std.Logic use ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+-- The search has come `steps` slots far, and hasn't seen what it looks for.
+abbrev pub table-impl-Table-place : asked_for.table-impl-Table-place-given
+table-impl-Table-place = record {
+  place = λ now.
+      let slots = now.slots.now in
+      (steps : ℕ) × (now.at ≡ spot (length slots) now.hash steps)
+      × ((step : ℕ) → step < steps → ¬ Holds slots (spot (length slots) now.hash step) now.wanted);
+  place-measure = λ now. gap (length now.slots) now.slots now.at;
+}
+
+abbrev pub table-vacancy : asked_for.table-vacancy-given
+table-vacancy = record {
+  vacancy = λ now.
+      let slots = now.slots.now in
+      (steps : ℕ) × (now.at ≡ spot (length slots) now.hash steps) × Leads (length slots) slots now.hash steps;
+  vacancy-measure = λ now. gap (length now.slots) now.slots now.at;
+}
+
+abbrev pub table-slots_for : asked_for.table-slots_for-given
+table-slots_for = record {
+  grow = λ now. IsPower now.slots × (8 ≤ now.slots) × (now.slots ≤ 2 ^ 63);
+  grow-measure = λ now. 2 ^ 64 - now.slots;
+}
+
+-- The first `item` entries have their slots.
+abbrev pub table-impl-Table-file : (g : _) → asked_for.table-impl-Table-file-given g
+table-impl-Table-file g = record {
+  file = λ now.
+      (now.item ≤ length now.entries.now) × (length now.slots ≡ now.count)
+      × (now.count ≤ empties now.slots + now.item)
+      × Files (hashes_of (take now.item now.entries.now)) now.slots;
+  file-measure = λ now. length now.entries - now.item;
+}
+
+abbrev pub entries-probe : (g : _) → asked_for.entries-probe-given g
+entries-probe g = record {
+  probe = λ now.
+      let slots = now.slots.now in
+      (steps : ℕ) × (now.at ≡ spot (length slots) now.hash steps)
+      × Passed (against g.Q-PartialEq.eq g.K-Borrow.borrowed now.key) now.hash now.entries.now slots steps
+      × (now.free < length slots → IsVacant slots now.hash now.free);
+  probe-measure = λ now. gap (length now.slots) now.slots now.at;
+}
+
+pub entries-Entries-is_parametric : asked_for.entries-Entries-is_parametric-goal
+entries-Entries-is_parametric _ _ _ _ _ _ _ =
+    (λ it. record { lower = record { filed = filed_same _ _ (λ _. refl) _ _ it.lower.filed } },
+      λ it. record { lower = record { filed = filed_same _ _ (λ _. refl) _ _ it.lower.filed } })
+
+-- The entries before `next` that came after the gap have their new numbers.
+abbrev pub entries-impl-Entries-K-V-shift_out : (g : _) → asked_for.entries-impl-Entries-K-V-shift_out-given g
+entries-impl-Entries-K-V-shift_out g = record {
+  shift = λ now.
+      let list = now.args.self.old.list in
+      (now.self.old.list ≡ list) × (now.len ≡ length list) × (now.item < now.next) × (now.next ≤ length list)
+      × (length now.self.old.table.slots ≡ length now.args.self.old.table.slots)
+      × Files (closing now.item now.next (hashes_of list)) now.self.old.table.slots;
+  shift-measure = λ now. now.len - now.next;
+}
+
+abbrev pub entries-impl-Entries-K-V-truncate : (g : _) → asked_for.entries-impl-Entries-K-V-truncate-given g
+entries-impl-Entries-K-V-truncate g = record {
+  truncate = λ now.
+      let list = now.args.self.old.list in
+      (now.self.old.list ≡ take now.left list) × (now.left ≤ length list) × ((now.len ≤ now.left) ⊎ (now.left ≡ length list));
+  truncate-measure = λ now. now.left;
+}
+
+abbrev pub building-impl-From-K-V-N-for-IndexMap-K-V-from :
+    (g : _) → asked_for.building-impl-From-K-V-N-for-IndexMap-K-V-from-given g
+building-impl-From-K-V-N-for-IndexMap-K-V-from g = record {
+  loop-key = λ now.
+      let eq = g.K-PartialEq.eq in
+      inserted_all eq now.key-iterator now.map ≡ inserted_all eq now.args.pairs [];
+}
+
+abbrev pub building-impl-Extend-K-V-for-IndexMap-K-V-S-extend :
+    (g : _) → asked_for.building-impl-Extend-K-V-for-IndexMap-K-V-S-extend-given g
+building-impl-Extend-K-V-for-IndexMap-K-V-S-extend g = record {
+  loop-key = λ now. TakesSome g.K-PartialEq.eq now.args.self.old now.self.old;
+}

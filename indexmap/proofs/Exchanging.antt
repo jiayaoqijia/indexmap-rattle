@@ -1,0 +1,129 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Two entries change places in the table. One has a number in between that no entry has, so that no two ever have the
+-- same.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, same_or_not
+from Rattle.indexmap.crate.proofs.Closing use gone_is, hash_at, hash_in, no_hash
+from Rattle.indexmap.crate.proofs.Slots use beside_it, files_same, with_it, without_it
+from Rattle.indexmap.specs use hashes_of
+from Rattle.indexmap.specs.Table use Files, Hashes, with_at
+from Rattle.indexmap.types use entries-Entry
+from native.List use get_elem?, length, length-set, set
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- What renaming does to a table.
+abbrev pub Renames : (hash from to : ℕ) (before after : List ℕ) → Type 0
+Renames hash from to before after =
+    (hashes : Hashes) → Files hashes before → hashes from ≡ some hash → hashes to ≡ none
+    → Files (with_at to (some hash) (with_at from none hashes)) after
+
+mod _ (hashes : Hashes) (one other spare first second : ℕ) (apart : one ≢ other) (one_spare : one ≢ spare)
+    (other_spare : other ≢ spare) (one_is : hashes one ≡ some first) (other_is : hashes other ≡ some second)
+    (spare_is : hashes spare ≡ none) (start s1 : List ℕ) (files : Files hashes start)
+    (to_spare : Renames first one spare start s1) where
+  abbrev first_step : Hashes
+  first_step = with_at spare (some first) (with_at one none hashes)
+
+  abbrev second_step : Hashes
+  second_step = with_at one (some second) (with_at other none first_step)
+
+  first_files : Files first_step s1
+  first_files = to_spare hashes files one_is spare_is
+
+  first_there : first_step other ≡ some second
+  first_there =
+      beside_it (with_at one none hashes) spare first other other_spare
+      ∙ without_it hashes one other (λ same. apart (sym same)) ∙ other_is
+
+  pub first_filed : (hashes : Hashes) × Files hashes s1 × (hashes other ≡ some second)
+  first_filed = (first_step, first_files, first_there)
+
+  one_free : first_step one ≡ none
+  one_free = beside_it (with_at one none hashes) spare first one one_spare ∙ gone_is hashes one one refl
+
+  mod _ (s2 : List ℕ) (to_one : Renames second other one s1 s2) where
+    second_files : Files second_step s2
+    second_files = to_one first_step first_files first_there one_free
+
+    second_there : second_step spare ≡ some first
+    second_there =
+        beside_it (with_at other none first_step) one second spare (λ same. one_spare (sym same))
+        ∙ without_it first_step other spare (λ same. other_spare (sym same))
+        ∙ with_it (with_at one none hashes) spare first spare refl
+
+    pub second_filed : (hashes : Hashes) × Files hashes s2 × (hashes spare ≡ some first)
+    second_filed = (second_step, second_files, second_there)
+
+    other_free : second_step other ≡ none
+    other_free =
+        beside_it (with_at other none first_step) one second other (λ same. apart (sym same))
+        ∙ gone_is first_step other other refl
+
+    mod _ (s3 : List ℕ) (to_other : Renames first spare other s2 s3) where
+      third_files : Files (with_at other (some first) (with_at spare none second_step)) s3
+      third_files = to_other second_step second_files second_there other_free
+
+      elsewhere : (i : ℕ) → i ≢ one → i ≢ other → i ≢ spare
+          → with_at other (some first) (with_at spare none second_step) i ≡ hashes i
+      elsewhere i not_one not_other not_spare =
+          beside_it (with_at spare none second_step) other first i not_other ∙ without_it second_step spare i not_spare
+          ∙ beside_it (with_at other none first_step) one second i not_one ∙ without_it first_step other i not_other
+          ∙ beside_it (with_at one none hashes) spare first i not_spare ∙ without_it hashes one i not_one
+
+      -- The table has the hashes of the new list, if these are just the two that changed places.
+      pub exchange_files : (after : Hashes) → after one ≡ some second → after other ≡ some first
+          → ((i : ℕ) → i ≢ one → i ≢ other → after i ≡ hashes i)
+          → Files after s3
+      exchange_files after one_after other_after rest =
+          files_same (with_at other (some first) (with_at spare none second_step)) after
+            (λ i.
+              elim (same_or_not i other) [
+                | inl same ↦
+                    with_it (with_at spare none second_step) other first i same ∙ sym (ap after same ∙ other_after)
+                | inr not_other ↦
+                    elim (same_or_not i spare) [
+                      | inl same ↦
+                          beside_it (with_at spare none second_step) other first i not_other
+                          ∙ gone_is second_step spare i same
+                          ∙ sym
+                            (rest i (λ it. one_spare (sym it ∙ same)) not_other ∙ ap hashes same ∙ spare_is)
+                      | inr not_spare ↦
+                          elim (same_or_not i one) [
+                            | inl same ↦
+                                beside_it (with_at spare none second_step) other first i not_other
+                                ∙ without_it second_step spare i not_spare
+                                ∙ with_it (with_at other none first_step) one second i same
+                                ∙ sym (ap after same ∙ one_after)
+                            | inr not_one ↦ elsewhere i not_one not_other not_spare ∙ sym (rest i not_one not_other)
+                          ]
+                    ]
+              ])
+            third_files
+
+mod _ {K V : Type 0} (list : List (entries-Entry K V)) (one other : ℕ) (first second : entries-Entry K V)
+    (apart : one ≢ other) (one_is : get_elem? list one ≡ some first) (other_is : get_elem? list other ≡ some second) where
+  abbrev swapped : List (entries-Entry K V)
+  swapped = set (set list one second) other first
+
+  pub one_after : hashes_of swapped one ≡ some second.hash
+  one_after =
+      ap hash_in
+        (at_set_other (set list one second) other one first apart
+        ∙ at_set_same list one second (at_bound list one one_is))
+
+  pub other_after : hashes_of swapped other ≡ some first.hash
+  other_after =
+      ap hash_in
+        (at_set_same (set list one second) other first
+          (omega only (length-set list one second, at_bound list other other_is)))
+
+  pub rest_after : (i : ℕ) → i ≢ one → i ≢ other → hashes_of swapped i ≡ hashes_of list i
+  rest_after i not_one not_other =
+      ap hash_in
+        (at_set_other (set list one second) other i first not_other ∙ at_set_other list one i second not_one)

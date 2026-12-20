@@ -1,0 +1,63 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Each entry has a slot of its own, so the entries and the empty slots are no more than the slots.
+mod Counting where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other
+from Rattle.indexmap.crate.proofs.Slots use code_is_filled, code_low, same_some, some_power
+from Rattle.indexmap.crate.proofs.Walks use empties_most, empties_set, empty_low, one_if_empty
+from Rattle.indexmap.specs.Table use Files, Hashes, Holds, IsRing, code, empties, empty, spot
+from native.List use get_elem?, length, length-set, set
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+not_empty : (slot : ℕ) → slot ≢ empty → one_if_empty slot ≡ 0
+not_empty slot filled = grind only (filled)
+
+is_empty : one_if_empty empty ≡ 1
+is_empty = refl
+
+mod _ (hashes : Hashes) (slots : List ℕ) (ring : IsRing slots) (small : length slots < 2 ^ 64)
+    (files : Files hashes slots) (entries : ℕ) (all : (i : ℕ) → i < entries → (hash : ℕ) × (hashes i ≡ some hash)) where
+  -- The slots of the first `count` entries are empty now.
+  abbrev Emptied : (count : ℕ) (left : List ℕ) → Type 0
+  Emptied count left =
+      (length left ≡ length slots) × (empties left ≡ empties slots + count)
+      × ((at slot : ℕ) → Holds slots at slot → count ≤ slot % length slots → Holds left at slot)
+
+  one_more : (count : ℕ) → count < entries → (left : List ℕ) → Emptied count left
+      → (left : List ℕ) × Emptied (suc count) left
+  one_more count fits left (same, more, others) =
+      let it = all count fits in
+      let reach = files.reach count it.0 it.1 in
+      let at = spot (length slots) it.0 reach.0 in
+      let slot = code (length slots) it.0 count in
+      let low : slot % length slots ≡ count =
+        code_low (length slots) it.0 count (omega only (files.below count it.0 it.1)) in
+      let filled : slot ≢ empty =
+        code_is_filled (length slots) hashes slots (some_power (length slots) ring.power)
+          (empty_low (length slots) ring.power small) files count it.0 it.1 in
+      let stays = others at slot reach.1 (omega only (low)) in
+      (set left at empty,
+        (length-set left at empty ∙ same,
+        omega only (empties_set left at slot empty stays, more, not_empty slot filled, is_empty),
+        λ other last there past.
+          at_set_other left at other empty
+            (λ here.
+              omega only
+                (past, low,
+                  ap (λ it. it % length slots) (same_some (sym there ∙ ap (get_elem? slots) here ∙ reach.1))))
+          ∙ others other last there (omega only (past))))
+
+  emptied_to : (count : ℕ) → count ≤ entries → (left : List ℕ) × Emptied count left
+  emptied_to zero _ = (slots, (refl, omega, λ _ _ there _. there))
+  emptied_to (suc count) fits =
+      let before = emptied_to count (omega only (fits)) in one_more count fits before.0 before.1
+
+  pub entries_fit : empties slots + entries ≤ length slots
+  entries_fit =
+      let end = emptied_to entries omega in omega only (empties_most end.0, end.1.0, end.1.1)

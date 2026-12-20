@@ -1,0 +1,703 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The methods of the table.
+from RattleGenerated.Prelude use ThisTarget, bit_and
+mod Tables {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.indexmap.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Lists use at_replicate
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same, at_take, has_some, same_or_not
+from Rattle.indexmap.crate.proofs.Slots use
+    Misses, beside_it, code_is_filled, code_low, emptied, files_same, filled, misses_none, misses_on, misses_write, same_some,
+    some_power, spot_next, spot_start, with_it
+from Rattle.indexmap.crate.proofs.Walks use
+    code_fits, code_is, empties_all, empties_most, empties_set, empty_low, gap_smaller, masked, one_if_empty
+from Rattle.indexmap.specs use hashes_of
+from Rattle.indexmap.specs.Table use
+    Files, FilesIn, Hashes, Holds, IsPower, IsRing, IsVacant, Leads, code, empties, empty, gap, spot, with_at
+from Rattle.indexmap.types use entries-Entry
+from native.Bool use eqb
+from native.List use
+    get_elem?, get_elem?-eq-none, length, length-replicate, length-set, length-take, replicate, set, set-set, take,
+    take-length
+from native.Nat use mod-eq_of_lt, mod-lt, pow-le-pow_right, pow-suc
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Writing a slot
+
+counted : {hashes : Hashes} {slots : List ℕ} (at new : ℕ) → FilesIn (length slots) hashes (set slots at new)
+    → Files hashes (set slots at new)
+counted {hashes} {slots} at new files =
+    subst (λ it. FilesIn it hashes (set slots at new)) (sym (length-set slots at new)) files
+
+-- The slots stay a ring if one that is empty is left.
+ring_set : (slots : List ℕ) (at new : ℕ) → IsRing slots → 0 < empties (set slots at new) → IsRing (set slots at new)
+ring_set slots at new ring left = record {
+  power = subst IsPower (sym (length-set slots at new)) ring.power;
+  ends = left;
+}
+
+mark_low : (count : ℕ) → 0 < count → (count - 1) % count ≡ count - 1
+mark_low count any = mod-eq_of_lt (omega only (any))
+
+mark_is_filled : (count : ℕ) → count < 2 ^ 64 → count - 1 ≢ empty
+mark_is_filled count small same = omega only (small, same)
+
+-- Filling a slot leaves one fewer that is empty, at most.
+fewer_empty : (slots : List ℕ) (at old new : ℕ) → Holds slots at old → empties slots ≤ suc (empties (set slots at new))
+fewer_empty slots at old new there = go (eqb old empty) (eqb new empty) (empties_set slots at old new there)
+  where
+    go : (one other : Bool) → empties (set slots at new) + cond one 1 0 ≡ empties slots + cond other 1 0
+        → empties slots ≤ suc (empties (set slots at new))
+    go true true is = omega only (is)
+    go true false is = omega only (is)
+    go false true is = omega only (is)
+    go false false is = omega only (is)
+
+as_many_empty : (slots : List ℕ) (at old new : ℕ) → Holds slots at old → old ≢ empty
+    → empties slots ≤ empties (set slots at new)
+as_many_empty slots at old new there filled_before =
+    go (eqb new empty) (empties_set slots at old new there)
+  where
+    go : (other : Bool) → empties (set slots at new) + one_if_empty old ≡ empties slots + cond other 1 0
+        → empties slots ≤ empties (set slots at new)
+    go true is = grind only (is, filled_before)
+    go false is = grind only (is, filled_before)
+
+one_more_empty : (slots : List ℕ) (at old : ℕ) → Holds slots at old → old ≢ empty
+    → empties (set slots at empty) ≡ suc (empties slots)
+one_more_empty slots at old there filled_before = grind only (empties_set slots at old empty there, filled_before)
+
+-- ---- Numbers
+
+pub table-code-overflow_add-result : needs.table-code-overflow_add-result-goal
+table-code-overflow_add-result known =
+    let count = known.args.slots in
+    let hash = known.args.hash in
+    let item = known.args.item in
+    let power = known.requires.0 in
+    let count_fits : count < 2 ^ 64 = omega only (known.ranges.slots, known.wide_words.address_space) in
+    subst (λ it. it < 2 ^ 64) (sym (ap (λ it. hash - it + item) (masked count hash power) ∙ code_is count hash item))
+      (code_fits count hash item power count_fits known.ranges.hash (omega only (known.requires.1)))
+
+pub table-code-returns : needs.table-code-returns-goal
+table-code-returns known =
+    ap (λ it. known.args.hash - it + known.args.item) (masked known.args.slots known.args.hash known.requires.0)
+    ∙ code_is known.args.slots known.args.hash known.args.item
+
+pub table-after-returns : needs.table-after-returns-goal
+table-after-returns known =
+    masked known.args.slots (known.args.at + 1) known.requires.0
+    ∙ ap (λ it. it % known.args.slots) (omega)
+
+-- ---- A slot is filled
+
+fill_files : (slots : List ℕ) (hashes : Hashes) (at hash item new : ℕ) → IsRing slots → length slots < 2 ^ 64
+    → suc item < length slots
+    → IsVacant slots hash at
+    → new ≡ code (length slots) hash item
+    → Files hashes slots
+    → hashes item ≡ none
+    → Files (with_at item (some hash) hashes) (set slots at new)
+fill_files slots hashes at hash item new ring small fits vacant is files is_new =
+    let count = length slots in
+    subst (λ it. Files (with_at item (some hash) hashes) (set slots at it)) (sym is)
+      (counted at (code count hash item)
+        (filled count hashes slots (some_power count ring.power) (empty_low count ring.power small) files
+          item hash at vacant.0 vacant.3 is_new fits vacant.1 vacant.2 vacant.4 vacant.5))
+
+fill_code_is_filled : (slots : List ℕ) (hash item : ℕ) → IsPower (length slots) → length slots < 2 ^ 64
+    → suc item < length slots → code (length slots) hash item ≢ empty
+fill_code_is_filled slots hash item power small fits same =
+    let count = length slots in
+    let low : item ≡ count - 1 =
+      sym (code_low count hash item (omega only (fits))) ∙ ap (λ it. it % count) same ∙ empty_low count power small in
+    omega only (fits, low)
+
+small_vec : {slots : List ℕ} {space : ℕ} → 2 * length slots < space → space ≡ 2 ^ 64 → length slots < 2 ^ 64
+small_vec small is = omega only (small, is)
+
+-- What a vector has after a write through a slice of it.
+pub written : {A : Type 0} {slots new before after : List A} (at : ℕ) (slot : A) → before ≡ slots → after ≡ new
+    → after ≡ set before at slot
+    → new ≡ set slots at slot
+written at slot was is wrote = sym is ∙ wrote ∙ ap (λ it. set it at slot) was
+
+seen : {slots read : List ℕ} {slot : ℕ} (at : ℕ) → read ≡ slots → Holds read at slot → Holds slots at slot
+seen at same there = ap (λ it. get_elem? it at) (sym same) ∙ there
+
+-- The invariant of the table after a write.
+pub record Stays (slots : List ℕ) (room : ℕ) : Type 0 where
+  pub ring : 0 < length slots → IsRing slots
+  pub spare : room ≤ empties slots - 1
+
+stays : (slots : List ℕ) (at new room : ℕ) {after : List ℕ} → after ≡ set slots at new → IsRing slots
+    → room < empties (set slots at new)
+    → Stays after room
+stays slots at new room {after} is ring left =
+    subst (λ it. Stays it room) (sym is)
+      (record { ring = λ _. ring_set slots at new ring (omega only (left)); spare = omega only (left) })
+
+fill_room : (slots : List ℕ) (at old new room after : ℕ) → Holds slots at old → 0 < room → room ≤ empties slots - 1
+    → ((old ≡ empty) × (after ≡ room - 1)) ⊎ ((old ≢ empty) × (after ≡ room))
+    → after < empties (set slots at new)
+fill_room slots at old new room after there any spare way =
+    elim way [
+      | inl (_, is) ↦ omega only (any, spare, is, fewer_empty slots at old new there)
+      | inr (filled_before, is) ↦ omega only (any, spare, is, as_many_empty slots at old new there filled_before)
+    ]
+
+pub table-impl-Table-fill-invariant_of-self : needs.table-impl-Table-fill-invariant_of-self-goal
+table-impl-Table-fill-invariant_of-self known =
+    let slots = known.args.self.old.slots in
+    let at = known.args.at in
+    let new = known.code-deref_mut.result in
+    let kept = known.ranges.self-invariant in
+    let there = seen at known.deref.ensures.value known.element-value.is in
+    let is = written at new known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value in
+    let ring = kept.ring (omega only (at_bound slots at there)) in
+    let room = known.if-deref-eq18446744073709551615.self-room in
+    let left =
+      fill_room slots at known.element-value.value new known.args.self.old.room room there known.requires.unnamed-1.0
+        kept.spare
+        (elim known.if-deref-eq18446744073709551615.branch [
+          | inl way ↦ inl (way.if-deref-eq18446744073709551615.is, way.self-room-is)
+          | inr way ↦ inr (way.if-deref-eq18446744073709551615.is, way.self-room-is)
+        ]) in
+    let holds = stays slots at new room is ring left in
+    record { ring = holds.ring; spare = holds.spare }
+
+pub table-impl-Table-fill-returns-clause-unnamed-2 : needs.table-impl-Table-fill-returns-clause-unnamed-2-goal
+table-impl-Table-fill-returns-clause-unnamed-2 known hashes files is_new =
+    let slots = known.args.self.old.slots in
+    let at = known.args.at in
+    let there = seen at known.deref.ensures.value known.element-value.is in
+    let small : length slots < 2 ^ 64 =
+      omega only (known.len.range, known.len.ensures.value, known.wide_words.address_space) in
+    subst (Files (with_at known.args.item (some known.args.hash) hashes))
+      (sym
+        (ap (λ it. it.slots) known.end-self
+        ∙ written at known.code-deref_mut.result known.deref_mut.ensures.before known.deref_mut.ensures.after
+          known.end-value))
+      (fill_files slots hashes at known.args.hash known.args.item known.code-deref_mut.result
+        (known.ranges.self-invariant.ring (omega only (at_bound slots at there))) small known.requires.unnamed-1.1
+        known.requires.vacant
+        (known.code-deref_mut.ensures.value
+        ∙ ap (λ it. code it known.args.hash known.args.item) known.len.ensures.value)
+        files is_new)
+
+-- ---- A search
+
+pub start_is : (slots : List ℕ) (hash count at : ℕ) → IsPower (length slots) → count ≡ length slots
+    → at ≡ bit_and hash (count - 1)
+    → at ≡ spot (length slots) hash 0
+start_is slots hash count at power same is =
+    is ∙ ap (λ it. bit_and hash (it - 1)) same ∙ masked (length slots) hash power ∙ spot_start (length slots) hash
+
+pub next_is : (slots : List ℕ) (hash count at next steps : ℕ) → count ≡ length slots → at ≡ spot (length slots) hash steps
+    → next ≡ suc at % count
+    → next ≡ spot (length slots) hash (suc steps)
+next_is slots hash count at next steps same here is =
+    is ∙ ap (λ it. suc it % count) here ∙ ap (λ it. suc (spot (length slots) hash steps) % it) same
+    ∙ spot_next (length slots) hash steps
+
+pub closer : (slots : List ℕ) (count at next slot : ℕ) → IsRing slots → count ≡ length slots → next ≡ suc at % count
+    → Holds slots at slot
+    → slot ≢ empty
+    → gap (length slots) slots next < gap (length slots) slots at
+closer slots count at next slot ring same is there filled_here =
+    subst (λ it. gap (length slots) slots it < gap (length slots) slots at)
+      (sym (is ∙ ap (λ it. suc at % it) same))
+      (gap_smaller slots ring.ends at slot there filled_here)
+
+-- The search for an entry that is there doesn't come to an empty slot.
+not_empty_yet : (slots : List ℕ) (hashes : Hashes) (hash item at steps slot : ℕ) → IsPower (length slots)
+    → length slots < 2 ^ 64
+    → Files hashes slots
+    → hashes item ≡ some hash
+    → at ≡ spot (length slots) hash steps
+    → Misses (length slots) slots hash (code (length slots) hash item) steps
+    → Holds slots at slot
+    → slot ≢ code (length slots) hash item
+    → slot ≢ empty
+not_empty_yet slots hashes hash item at steps slot power small files is_filed here misses there other is_empty =
+    let count = length slots in
+    let found = files.reach item hash is_filed in
+    let there_is : Holds slots (spot count hash steps) empty =
+      ap (get_elem? slots) (sym here) ∙ there ∙ ap some is_empty in
+    let cases : (steps < found.0) ⊎ (steps ≡ found.0) ⊎ (found.0 < steps) = omega in
+    elim cases [
+      | inl before ↦ found.2 steps before there_is
+      | inr (inl same) ↦
+          other (same_some (sym there ∙ ap (get_elem? slots) (here ∙ ap (spot count hash) same) ∙ found.1))
+      | inr (inr after) ↦ misses found.0 after found.1
+    ]
+
+-- The slots that `place` reads are the table's, and it is called for an entry that is there.
+place_power : (known : needs.table-impl-Table-place-known-2) → 0 < length known.deref-slots.result.now
+place_power known =
+    let files = known.requires.1 in
+    let fits = files.below known.args.item known.args.hash known.requires.2 in
+    omega only (fits, ap length known.deref-slots.ensures.value)
+
+pub table-impl-Table-place-place-init : needs.table-impl-Table-place-place-init-goal
+table-impl-Table-place-place-init known =
+    let slots = known.deref-slots.result.now in
+    let same = known.deref-slots.ensures.value in
+    let ring : IsRing slots = subst IsRing (sym same)
+      (known.ranges.self-invariant.ring (subst (λ it. 0 < length it) same (place_power known))) in
+    (0,
+      start_is slots known.args.hash known.len-count.result known.at.result ring.power known.len-count.ensures.value
+        known.at.is,
+      misses_none (length slots) slots known.args.hash known.code-wanted.result)
+
+pub table-impl-Table-place-place-preserved : needs.table-impl-Table-place-place-preserved-goal
+table-impl-Table-place-place-preserved known =
+    let slots = known.deref-slots.result.now in
+    let hash = known.args.hash in
+    let so_far = known.place.invariant in
+    (suc so_far.0,
+      next_is slots hash known.len-count.result known.place.at known.after-at.result so_far.0 known.len-count.ensures.value
+        so_far.1 known.after-at.ensures.value,
+      misses_on (length slots) slots hash known.code-wanted.result so_far.0 so_far.2
+        (λ there. known.place-test.is
+          (same_some (sym known.element-slots.is ∙ ap (get_elem? slots) so_far.1 ∙ there))))
+
+pub table-impl-Table-place-place-smaller : needs.table-impl-Table-place-place-smaller-goal
+table-impl-Table-place-place-smaller known =
+    let slots = known.deref-slots.result.now in
+    let hash = known.args.hash in
+    let item = known.args.item in
+    let same = known.deref-slots.ensures.value in
+    let count_is = known.len-count.ensures.value in
+    let so_far = known.place.invariant in
+    let ring : IsRing slots = subst IsRing (sym same)
+      (known.ranges.self-invariant.ring
+        (subst (λ it. 0 < length it) same (omega only (at_bound slots known.place.at known.element-slots.is)))) in
+    let small : length slots < 2 ^ 64 = omega only (known.len-count.range, count_is, known.wide_words.address_space) in
+    let wanted_is = known.code-wanted.ensures.value ∙ ap (λ it. code it hash item) count_is in
+    let filled_here =
+      not_empty_yet slots known.requires.0 hash item known.place.at so_far.0 known.element-slots.value ring.power small
+        (subst (Files known.requires.0) (sym same) known.requires.1) known.requires.2 so_far.1
+        (subst (λ it. Misses (length slots) slots hash it so_far.0) wanted_is so_far.2)
+        known.element-slots.is
+        (λ it. known.place-test.is (it ∙ sym wanted_is)) in
+    closer slots known.len-count.result known.place.at known.after-at.result known.element-slots.value ring count_is
+      known.after-at.ensures.value known.element-slots.is filled_here
+
+pub table-vacancy-vacancy-init : needs.table-vacancy-vacancy-init-goal
+table-vacancy-vacancy-init known =
+    let slots = known.args.slots.now in
+    (0,
+      start_is slots known.args.hash known.len.result known.at.result known.requires.power known.len.ensures.value
+        known.at.is,
+      misses_none (length slots) slots known.args.hash empty)
+
+pub table-vacancy-vacancy-preserved : needs.table-vacancy-vacancy-preserved-goal
+table-vacancy-vacancy-preserved known =
+    let slots = known.args.slots.now in
+    let hash = known.args.hash in
+    let so_far = known.vacancy.invariant in
+    (suc so_far.0,
+      next_is slots hash known.len-2.result known.vacancy.at known.after-at.result so_far.0 known.len-2.ensures.value
+        so_far.1 known.after-at.ensures.value,
+      misses_on (length slots) slots hash empty so_far.0 so_far.2
+        (λ there. known.vacancy-test.is
+          (same_some (sym known.element-slots.is ∙ ap (get_elem? slots) so_far.1 ∙ there))))
+
+pub table-vacancy-vacancy-smaller : needs.table-vacancy-vacancy-smaller-goal
+table-vacancy-vacancy-smaller known =
+    closer known.args.slots.now known.len-2.result known.vacancy.at known.after-at.result known.element-slots.value
+      known.requires known.len-2.ensures.value known.after-at.ensures.value known.element-slots.is known.vacancy-test.is
+
+pub table-vacancy-returns : needs.table-vacancy-returns-goal
+table-vacancy-returns known =
+    let slots = known.args.slots.now in
+    let so_far = known.vacancy.invariant in
+    let small : length slots < 2 ^ 64 =
+      omega only (known.ranges.slots-length, known.wide_words.address_space) in
+    (known.element-slots.value, known.element-slots.is,
+      ap (λ it. it % length slots) known.vacancy-test.is ∙ empty_low (length slots) known.requires.power small,
+      so_far.0, so_far.1, so_far.2)
+
+-- ---- An entry goes, or gets another number
+
+erase_files : (slots : List ℕ) (hashes : Hashes) (at old new : ℕ) → IsRing slots → length slots < 2 ^ 64
+    → Files hashes slots
+    → Holds slots at old
+    → new % length slots ≡ length slots - 1
+    → (new ≢ empty) ⊎ Holds slots (suc at % length slots) empty
+    → Files (with_at (old % length slots) none hashes) (set slots at new)
+erase_files slots hashes at old new ring small files there low goes_on =
+    let count = length slots in
+    counted at new
+      (emptied count hashes slots (some_power count ring.power) (empty_low count ring.power small) files at old new there
+        low goes_on)
+
+pub table-impl-Table-erase-overflow_add-room : needs.table-impl-Table-erase-overflow_add-room-goal
+table-impl-Table-erase-overflow_add-room known =
+    let slots = known.args.self.old.slots in
+    let most = empties_most slots in
+    omega only
+      (known.ranges.self-invariant.spare, most, known.len-count.ensures.value, known.deref.range-length,
+        ap length known.deref.ensures.value, known.requires.unnamed-1)
+
+-- What `erase` writes, in either branch.
+pub record Erased (slots after : List ℕ) (at room left : ℕ) : Type 0 where
+  pub new : ℕ
+  pub is : after ≡ set slots at new
+  pub low : 0 < length slots → IsPower (length slots) → new % length slots ≡ length slots - 1
+  pub goes_on : (new ≢ empty) ⊎ Holds slots (suc at % length slots) empty
+  pub room_is : ((new ≡ empty) × (left ≡ room + 1)) ⊎ ((new ≢ empty) × (left ≡ room))
+
+erase_writes : (slots after : List ℕ) (at room left count next value : ℕ) → count ≡ length slots
+    → next ≡ suc at % count
+    → Holds slots next value
+    → ((value ≡ empty) × (after ≡ set slots at empty) × (left ≡ room + 1))
+      ⊎ ((after ≡ set slots at (count - 1)) × (left ≡ room))
+    → length slots < 2 ^ 64
+    → Erased slots after at room left
+erase_writes slots after at room left count next value count_is next_is there way small =
+    let mark_is = ap (λ it. it - 1) count_is in
+    elim way [
+      | inl (is_last, is, room_is) ↦
+          record {
+            new = empty;
+            is = is;
+            low = λ _ power. empty_low (length slots) power small;
+            goes_on = inr
+              (ap (get_elem? slots) (ap (λ it. suc at % it) (sym count_is) ∙ sym next_is) ∙ there ∙ ap some is_last);
+            room_is = inl (refl, room_is);
+          }
+      | inr (is, room_is) ↦
+          record {
+            new = length slots - 1;
+            is = is ∙ ap (set slots at) mark_is;
+            low = λ any _. mark_low (length slots) any;
+            goes_on = inl (mark_is_filled (length slots) small);
+            room_is = inr (mark_is_filled (length slots) small, room_is);
+          }
+    ]
+
+pub table-impl-Table-erase-invariant_of-self : needs.table-impl-Table-erase-invariant_of-self-goal
+table-impl-Table-erase-invariant_of-self known =
+    let slots = known.args.self.old.slots in
+    let at = known.args.at in
+    let small : length slots < 2 ^ 64 =
+      omega only (known.len-count.range, known.len-count.ensures.value, known.wide_words.address_space) in
+    let wrote =
+      erase_writes slots known.if-deref-eq18446744073709551615.self-slots at known.args.self.old.room
+        known.if-deref-eq18446744073709551615.self-room known.len-count.result known.after.result
+        known.element-value.value known.len-count.ensures.value known.after.ensures.value
+        (seen known.after.result known.deref.ensures.value known.element-value.is)
+        (elim known.if-deref-eq18446744073709551615.branch [
+          | inl way ↦
+              inl
+                (way.if-deref-eq18446744073709551615.is,
+                  way.self-slots-is
+                  ∙ written at empty way.deref_mut.ensures.before way.deref_mut.ensures.after way.end-value,
+                  way.self-room-is)
+          | inr way ↦
+              inr
+                (way.self-slots-is
+                  ∙ written at (known.len-count.result - 1)
+                    way.deref_mut-else-deref-eq18446744073709551615.ensures.before
+                    way.deref_mut-else-deref-eq18446744073709551615.ensures.after way.end-value,
+                  way.self-room-is)
+        ]) small in
+    let kept = known.ranges.self-invariant in
+    let here = has_some slots at known.requires.unnamed-1 in
+    let filled_before : here.0 ≢ empty = λ same. known.requires.filled (here.1 ∙ ap some same) in
+    let ring = kept.ring (omega only (known.requires.unnamed-1)) in
+    let left : known.if-deref-eq18446744073709551615.self-room < empties (set slots at wrote.new) =
+      elim wrote.room_is [
+        | inl (is, room_is) ↦
+            omega only
+              (room_is, kept.spare, ring.ends, one_more_empty slots at here.0 here.1 filled_before,
+                ap (λ it. empties (set slots at it)) is)
+        | inr (_, room_is) ↦
+            omega only
+              (room_is, kept.spare, ring.ends, as_many_empty slots at here.0 wrote.new here.1 filled_before)
+      ] in
+    let holds = stays slots at wrote.new known.if-deref-eq18446744073709551615.self-room wrote.is ring left in
+    record { ring = holds.ring; spare = holds.spare }
+
+pub table-impl-Table-erase-returns-clause-unnamed-2 : needs.table-impl-Table-erase-returns-clause-unnamed-2-goal
+table-impl-Table-erase-returns-clause-unnamed-2 known hashes slot files there =
+    let slots = known.args.self.old.slots in
+    let at = known.args.at in
+    let small : length slots < 2 ^ 64 =
+      omega only (known.len-count.range, known.len-count.ensures.value, known.wide_words.address_space) in
+    let wrote =
+      erase_writes slots known.if-deref-eq18446744073709551615.self-slots at known.args.self.old.room
+        known.if-deref-eq18446744073709551615.self-room known.len-count.result known.after.result
+        known.element-value.value known.len-count.ensures.value known.after.ensures.value
+        (seen known.after.result known.deref.ensures.value known.element-value.is)
+        (elim known.if-deref-eq18446744073709551615.branch [
+          | inl way ↦
+              inl
+                (way.if-deref-eq18446744073709551615.is,
+                  way.self-slots-is
+                  ∙ written at empty way.deref_mut.ensures.before way.deref_mut.ensures.after way.end-value,
+                  way.self-room-is)
+          | inr way ↦
+              inr
+                (way.self-slots-is
+                  ∙ written at (known.len-count.result - 1)
+                    way.deref_mut-else-deref-eq18446744073709551615.ensures.before
+                    way.deref_mut-else-deref-eq18446744073709551615.ensures.after way.end-value,
+                  way.self-room-is)
+        ]) small in
+    let any : 0 < length slots = omega only (known.requires.unnamed-1) in
+    let ring = known.ranges.self-invariant.ring any in
+    subst (Files (with_at (slot % length slots) none hashes)) (sym (ap (λ it. it.slots) known.end-self ∙ wrote.is))
+      (erase_files slots hashes at slot wrote.new ring small files there (wrote.low any ring.power) wrote.goes_on)
+
+rename_files : (slots : List ℕ) (hashes : Hashes) (at hash from to : ℕ) → IsRing slots → length slots < 2 ^ 64
+    → suc to < length slots
+    → Files hashes slots
+    → hashes from ≡ some hash
+    → hashes to ≡ none
+    → Holds slots at (code (length slots) hash from)
+    → Files (with_at to (some hash) (with_at from none hashes)) (set slots at (code (length slots) hash to))
+rename_files slots hashes at hash from to ring small fits files is_filed is_new there =
+    subst (Files (with_at to (some hash) (with_at from none hashes))) (set-set slots at mark new)
+      (subst (λ it. FilesIn it (with_at to (some hash) (with_at from none hashes)) (set (set slots at mark) at new))
+        (sym (length-set (set slots at mark) at new ∙ length-set slots at mark))
+        (filled count (with_at from none hashes) (set slots at mark) any ends marked to hash at mark found.0 still_new fits
+          (at_set_same slots at mark (at_bound slots at there))
+          (mark_low count any) is_spot
+          (misses_write count slots hash empty found.0 at mark found.2 (mark_is_filled count small))))
+  where
+    count : ℕ
+    count = length slots
+    mark : ℕ
+    mark = length slots - 1
+    new : ℕ
+    new = code (length slots) hash to
+    any : 0 < length slots
+    any = omega only (fits)
+    ends : empty % length slots ≡ length slots - 1
+    ends = empty_low (length slots) ring.power small
+    from_low : code (length slots) hash from % length slots ≡ from
+    from_low = code_low (length slots) hash from (omega only (files.below from hash is_filed))
+    found : (steps : ℕ) × Holds slots (spot (length slots) hash steps) (code (length slots) hash from)
+        × Leads (length slots) slots hash steps
+    found = files.reach from hash is_filed
+    is_spot : at ≡ spot (length slots) hash found.0
+    is_spot =
+        files.once at (spot (length slots) hash found.0) (code (length slots) hash from) (code (length slots) hash from)
+          there found.1 refl
+          (λ last. omega only (files.below from hash is_filed, sym from_low ∙ last))
+    marked : FilesIn (length slots) (with_at from none hashes) (set slots at (length slots - 1))
+    marked =
+        subst (λ it. FilesIn (length slots) (with_at it none hashes) (set slots at (length slots - 1))) from_low
+          (emptied (length slots) hashes slots any ends files at (code (length slots) hash from) (length slots - 1) there
+            (mark_low (length slots) any) (inl (mark_is_filled (length slots) small)))
+    still_new : with_at from none hashes to ≡ none
+    still_new = go (eqb to from)
+      where
+        go : (b : Bool) → cond b none (hashes to) ≡ none
+        go true = refl
+        go false = is_new
+
+pub table-impl-Table-rename-invariant_of-self : needs.table-impl-Table-rename-invariant_of-self-goal
+table-impl-Table-rename-invariant_of-self known =
+    let slots = known.args.self.old.slots in
+    let at = known.place-at.result in
+    let kept = known.ranges.self-invariant in
+    let small : length slots < 2 ^ 64 =
+      omega only (known.len.range, known.len.ensures.value, known.wide_words.address_space) in
+    let ring = kept.ring (omega only (known.requires.unnamed-1)) in
+    let filed = known.requires.filed in
+    let filled_before =
+      code_is_filled (length slots) filed.0 slots (some_power (length slots) ring.power)
+        (empty_low (length slots) ring.power small) filed.1 known.args.from known.args.hash filed.2 in
+    let new = known.code-deref_mut.result in
+    let left : known.args.self.old.room < empties (set slots at new) =
+      omega only
+        (kept.spare, ring.ends,
+          as_many_empty slots at (code (length slots) known.args.hash known.args.from) new known.place-at.ensures.value
+            filled_before) in
+    let is = written at new known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value in
+    let holds = stays slots at new known.args.self.old.room is ring left in
+    record { ring = holds.ring; spare = holds.spare }
+
+pub table-impl-Table-rename-returns-clause-unnamed-2 : needs.table-impl-Table-rename-returns-clause-unnamed-2-goal
+table-impl-Table-rename-returns-clause-unnamed-2 known hashes files is_filed is_new =
+    let slots = known.args.self.old.slots in
+    let at = known.place-at.result in
+    let small : length slots < 2 ^ 64 =
+      omega only (known.len.range, known.len.ensures.value, known.wide_words.address_space) in
+    let ring = known.ranges.self-invariant.ring (omega only (known.requires.unnamed-1)) in
+    let new = known.code-deref_mut.result in
+    let is = ap (λ it. it.slots) known.end-self
+      ∙ written at new known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value
+      ∙ ap (set slots at)
+        (known.code-deref_mut.ensures.value
+        ∙ ap (λ it. code it known.args.hash known.args.to) known.len.ensures.value) in
+    subst (Files (with_at known.args.to (some known.args.hash) (with_at known.args.from none hashes))) (sym is)
+      (rename_files slots hashes at known.args.hash known.args.from known.args.to ring small known.requires.unnamed-1
+        files is_filed is_new known.place-at.ensures.value)
+
+-- ---- A new table
+
+pub table-slots_for-grow-preserved : needs.table-slots_for-grow-preserved-goal
+table-slots_for-grow-preserved known =
+    let so_far = known.grow.invariant in
+    let power : known.slots.result ≡ 2 ^ suc so_far.0.0 =
+      known.slots.is ∙ ap (λ it. it * 2) so_far.0.1 ∙ sym (pow-suc 2 so_far.0.0) in
+    ((suc so_far.0.0, power), omega only (known.slots.is, so_far.1), most so_far.0.0 power (subst (λ it. it < 2 ^ 63) so_far.0.1 known.if-slots-lt9223372036854775808.is))
+  where
+    most : (k : ℕ) → known.slots.result ≡ 2 ^ suc k → 2 ^ k < 2 ^ 63 → known.slots.result ≤ 2 ^ 63
+    most k is below =
+        let cases : (suc k ≤ 63) ⊎ (63 ≤ k) = omega in
+        elim cases [
+          | inl small ↦ subst (λ it. it ≤ 2 ^ 63) (sym is) (pow-le-pow_right {n = 2} omega {i = suc k} {j = 63} small)
+          | inr large ↦ absurd (omega only (below, pow-le-pow_right {n = 2} omega {i = 63} {j = k} large))
+        ]
+
+mod _ {K V : Type 0} where
+  hash_at : (entries : List (entries-Entry K V)) (item : ℕ) {entry : entries-Entry K V} → get_elem? entries item ≡ some entry
+      → hashes_of entries item ≡ some entry.hash
+  hash_at entries item is = ap (λ it. elim it [ some entry ↦ some entry.hash | none ↦ none ]) is
+
+  no_hash : (entries : List (entries-Entry K V)) (item : ℕ) → length entries ≤ item → hashes_of entries item ≡ none
+  no_hash entries item past = ap (λ it. elim it [ some entry ↦ some entry.hash | none ↦ none ]) (get_elem?-eq-none entries past)
+
+  hashes_first : (entries : List (entries-Entry K V)) (count i : ℕ) → i < count → hashes_of (take count entries) i ≡ hashes_of entries i
+  hashes_first entries count i below =
+      ap (λ it. elim it [ some entry ↦ some entry.hash | none ↦ none ]) (at_take entries count i below)
+
+  one_more : (entries : List (entries-Entry K V)) (item : ℕ) (entry : entries-Entry K V) → get_elem? entries item ≡ some entry
+      → (i : ℕ)
+      → with_at item (some entry.hash) (hashes_of (take item entries)) i ≡ hashes_of (take (suc item) entries) i
+  one_more entries item entry there i =
+      let cases : (i < item) ⊎ (i ≡ item) ⊎ (item < i) = omega in
+      elim cases [
+        | inl before ↦
+            beside_it (hashes_of (take item entries)) item entry.hash i (λ same. omega only (before, same))
+            ∙ hashes_first entries item i before
+            ∙ sym (hashes_first entries (suc item) i (omega only (before)))
+        | inr (inl same) ↦
+            with_it (hashes_of (take item entries)) item entry.hash i same
+            ∙ sym (hash_at entries item there)
+            ∙ ap (hashes_of entries) (sym same)
+            ∙ sym (hashes_first entries (suc item) i (omega only (same)))
+        | inr (inr past) ↦
+            beside_it (hashes_of (take item entries)) item entry.hash i (λ same. omega only (past, same))
+            ∙ no_hash (take item entries) i (omega only (past, length-take item entries))
+            ∙ sym (no_hash (take (suc item) entries) i (omega only (past, length-take (suc item) entries)))
+      ]
+
+empty_slot : (count at slot : ℕ) → Holds (replicate count empty) at slot → slot ≡ empty
+empty_slot count at slot there =
+    let below = at_bound (replicate count empty) at there in
+    same_some (sym there ∙ at_replicate count at empty (omega only (below, length-replicate count empty)))
+
+all_empty : (count : ℕ) → empty % count ≡ count - 1 → (hashes : Hashes) → ((i : ℕ) → hashes i ≡ none)
+    → Files hashes (replicate count empty)
+all_empty count ends hashes nothing =
+    subst (λ it. FilesIn it hashes (replicate count empty)) (sym (length-replicate count empty))
+      (record {
+        reach = λ i hash is. absurd (cc only (nothing i, is));
+        below = λ i hash is. absurd (cc only (nothing i, is));
+        only = λ at slot there is_code.
+            absurd (is_code (ap (λ it. it % count) (empty_slot count at slot there) ∙ ends));
+        once = λ one other slot another there _ _ is_code.
+            absurd (is_code (ap (λ it. it % count) (empty_slot count one slot there) ∙ ends));
+      })
+
+fresh : (count : ℕ) (slots : List ℕ) → slots ≡ [] → take count slots ++ replicate (count - length slots) empty
+    ≡ replicate count empty
+fresh count slots none_yet =
+    ap (λ it. take count it ++ replicate (count - length it) empty) none_yet ∙ go count
+    ∙ ap (λ it. replicate it empty) (omega)
+  where
+    go : (count : ℕ) → take count [] ++ replicate (count - 0) empty ≡ replicate (count - 0) empty
+    go zero = refl
+    go (suc count) = refl
+
+mod _ {K V : Type 0} (entries : List (entries-Entry K V)) (count : ℕ) (power : IsPower count) (small : count < 2 ^ 64)
+    (fits : length entries ≤ count / 8 * 5) where
+  -- The slots of the first `item` entries.
+  abbrev Filing : (item : ℕ) (slots : List ℕ) → Type 0
+  Filing item slots =
+      (item ≤ length entries) × (length slots ≡ count) × (count ≤ empties slots + item)
+      × Files (hashes_of (take item entries)) slots
+
+  filing_starts : (slots : List ℕ) → slots ≡ replicate count empty → Filing 0 slots
+  filing_starts slots is =
+      subst (Filing 0) (sym is)
+        (omega, length-replicate count empty, omega only (empties_all count),
+          all_empty count (empty_low count power small) (hashes_of (take 0 entries)) (λ _. refl))
+
+  filing_goes_on : (item at : ℕ) (slots after : List ℕ) (entry : entries-Entry K V) → Filing item slots
+      → get_elem? entries item ≡ some entry
+      → IsVacant slots entry.hash at
+      → after ≡ set slots at (code count entry.hash item)
+      → Filing (suc item) after
+  filing_goes_on item at slots after entry so_far there vacant is =
+      let below = at_bound entries item there in
+      let low : suc item < count = omega only (below, fits, some_power count power) in
+      let ring : IsRing slots = record {
+        power = subst IsPower (sym so_far.1) power;
+        ends = omega only (so_far.2, low);
+      } in
+      let new = code count entry.hash item in
+      let more = fill_files slots (hashes_of (take item entries)) at entry.hash item new ring
+        (omega only (so_far.1, small)) (omega only (low, so_far.1)) vacant
+        (ap (λ it. code it entry.hash item) (sym so_far.1)) so_far.3
+        (no_hash (take item entries) item (omega only (length-take item entries))) in
+      (omega only (below),
+        ap length is ∙ length-set slots at new ∙ so_far.1,
+        omega only (so_far.2, fewer_empty slots at vacant.0 new vacant.1, ap empties is),
+        subst (Files (hashes_of (take (suc item) entries))) (sym is)
+          (files_same (with_at item (some entry.hash) (hashes_of (take item entries)))
+            (hashes_of (take (suc item) entries)) (one_more entries item entry there) more))
+
+pub table-impl-Table-file-file-init : needs.table-impl-Table-file-file-init-goal
+table-impl-Table-file-file-init g known =
+    filing_starts known.args.entries.now known.args.count known.requires.unnamed-1.0
+      (omega only (known.ranges.count, known.wide_words.address_space)) known.requires.unnamed-1.1
+      known.borrow-resize_with_copies.new
+      (known.resize_with_copies.ensures.value
+      ∙ fresh known.args.count known.borrow-clear.new known.clear.ensures.empties)
+
+pub table-impl-Table-file-file-preserved : needs.table-impl-Table-file-file-preserved-goal
+table-impl-Table-file-file-preserved g known =
+    let entries = known.args.entries.now in
+    let count = known.args.count in
+    let slots = known.file.slots in
+    let item = known.file.item in
+    let entry = known.element-entries.value in
+    let at = known.vacancy-at.result in
+    let next : suc item ≡ known.item.result = omega only (known.item.is) in
+    subst
+      (λ it. Filing entries count known.requires.unnamed-1.0
+        (omega only (known.ranges.count, known.wide_words.address_space)) known.requires.unnamed-1.1 it
+        known.borrow-deref_mut.new)
+      next
+      (filing_goes_on entries count known.requires.unnamed-1.0
+        (omega only (known.ranges.count, known.wide_words.address_space)) known.requires.unnamed-1.1 item at slots
+        known.borrow-deref_mut.new entry known.file.invariant known.element-entries.is
+        (subst (λ it. IsVacant it entry.hash at) known.deref.ensures.value known.vacancy-at.ensures.value)
+        (written at known.code-deref_mut.result known.deref_mut.ensures.before known.deref_mut.ensures.after
+          known.end-value
+        ∙ ap (set slots at) known.code-deref_mut.ensures.value))
+
+pub table-impl-Table-file-returns : needs.table-impl-Table-file-returns-goal
+table-impl-Table-file-returns g known =
+    let entries = known.args.entries.now in
+    let item = known.file.item in
+    let so_far = known.file.invariant in
+    let all : item ≡ length entries = omega only (so_far.0, known.file-test.is, known.len.ensures.value) in
+    subst (Files (hashes_of entries)) (ap (λ it. it.slots) (sym known.end-self))
+      (subst (λ it. Files (hashes_of it) known.file.slots) (ap (λ it. take it entries) all ∙ take-length entries)
+        so_far.3)

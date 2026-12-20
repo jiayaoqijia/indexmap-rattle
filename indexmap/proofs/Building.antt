@@ -1,0 +1,51 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Maps from other things, and what traits of the language ask of a map.
+from RattleGenerated.Prelude use ThisTarget
+mod Building {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ
+use Rattle.indexmap.crate.needs {𝓁} as needs
+from Rattle.indexmap.crate.proofs.Lists use at_map_back, placed
+from Rattle.indexmap.specs use TakesSome, against, find, item_at, keys, place, value_of
+from Rattle.indexmap.specs.Lemmas use takes_one
+from native.List use get_elem?
+from std.Bool use Bool
+from std.List use List, [], append-nil, append_assoc, map-append, ◌++◌, ◌∷◌
+from std.Logic use inl
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {K V : Type 0} where
+  -- No value is none of a key.
+  no_value : (test : K → Bool) (pairs : List (K × V)) → none ≡ value_of (find test pairs)
+      → place test (keys pairs) ≡ none
+  no_value test pairs is = go (place test (keys pairs)) refl
+    where
+      go : (found : Option ℕ) → place test (keys pairs) ≡ found → place test (keys pairs) ≡ none
+      go none found = found
+      go (some i) found =
+          let there = placed test (keys pairs) i found in
+          let pair = at_map_back (λ (it : K × V). it.0) pairs i there.0 there.1 in
+          absurd
+            (cc only (is ∙ ap (λ it. value_of (item_at it pairs)) found ∙ ap value_of pair.1))
+
+pub building-impl-Extend-K-V-for-IndexMap-K-V-S-extend-loop-key-init :
+    needs.building-impl-Extend-K-V-for-IndexMap-K-V-S-extend-loop-key-init-goal
+building-impl-Extend-K-V-for-IndexMap-K-V-S-extend-loop-key-init g known =
+    ([], refl)
+
+pub building-impl-Extend-K-V-for-IndexMap-K-V-S-extend-loop-key-preserved :
+    needs.building-impl-Extend-K-V-for-IndexMap-K-V-S-extend-loop-key-preserved-goal
+building-impl-Extend-K-V-for-IndexMap-K-V-S-extend-loop-key-preserved g known =
+    subst (TakesSome g.K-PartialEq.eq known.args.self.old) (sym known.insert.ensures.after)
+      (takes_one g.K-PartialEq.eq known.in-Some.field-0.0 known.in-Some.field-0.1 known.args.self.old known.loop-key.self
+        known.loop-key.invariant)
+
+pub building-impl-Index-Q-for-IndexMap-K-V-S-index-expect-allowed :
+    needs.building-impl-Index-Q-for-IndexMap-K-V-S-index-expect-allowed-goal
+building-impl-Index-Q-for-IndexMap-K-V-S-index-expect-allowed g known is =
+    inl
+      (no_value (against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key) known.args.self.now
+        (ap (λ it. elim it [ some value ↦ some value.now | none ↦ none ]) (sym is) ∙ known.get.ensures.value))

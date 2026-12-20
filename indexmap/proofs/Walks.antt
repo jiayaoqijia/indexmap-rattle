@@ -1,0 +1,182 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Numbers that count the slots, how many slots are empty, and why each search ends.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some, same_or_not
+from Rattle.indexmap.crate.proofs.Slots use same_some, some_power
+from Rattle.indexmap.specs.Table use Holds, IsPower, IsRing, code, empties, empty, gap
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb
+from native.List use get_elem?, length, replicate, set
+from native.Nat use
+    add-mod-mod, add-mod_right, div-lt_iff_lt-mul, mod-add-div', mod-add-mod, mod-eq_of_lt, mod-lt,
+    mul-add-mod_self_right, one-le-pow, pow-add, pow-le-pow_right
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Powers of two
+
+-- There are at most 2 ^ 64 slots, so the greatest `u64` ends in ones.
+rest_of_word : (count : ℕ) (power : IsPower count) → count < 2 ^ 64 → (rest : ℕ) × (2 ^ rest * count ≡ 2 ^ 64)
+rest_of_word count (k, is) small =
+    let least : k ≤ 64 =
+      elim cases [ inl below ↦ below | inr above ↦ absurd (omega only (small, is, pow-le-pow_right {n = 2} omega {i = 64} {j = k} above)) ] in
+    let sums : 64 - k + k ≡ 64 = omega only (least) in
+    (64 - k, ap (λ it. 2 ^ (64 - k) * it) is ∙ sym (pow-add 2 (64 - k) k) ∙ ap (λ it. 2 ^ it) sums)
+  where
+    cases : (k ≤ 64) ⊎ (64 ≤ k)
+    cases = omega
+
+pub empty_low : (count : ℕ) → IsPower count → count < 2 ^ 64 → empty % count ≡ count - 1
+empty_low count power small =
+    let rest = rest_of_word count power small in
+    let some_slots = some_power count power in
+    let some_rest : 0 < 2 ^ rest.0 = one-le-pow rest.0 2 (omega) in
+    ap (λ it. it % count) (splits (2 ^ rest.0) some_rest some_slots rest.1)
+    ∙ mul-add-mod_self_right (2 ^ rest.0 - 1) count (count - 1)
+    ∙ mod-eq_of_lt (omega only (some_slots))
+  where
+    splits : (times : ℕ) → 0 < times → 0 < count → times * count ≡ 2 ^ 64 → empty ≡ (times - 1) * count + (count - 1)
+    splits (suc times) _ some_slots is =
+        let less : suc times - 1 ≡ times = omega in
+        omega only (some_slots, is, ap (λ it. it * count) less)
+    splits zero least _ _ = absurd (omega only (least))
+
+pub code_fits : (count hash item : ℕ) → IsPower count → count < 2 ^ 64 → hash < 2 ^ 64 → item < count
+    → code count hash item < 2 ^ 64
+code_fits count hash item power small hash_fits item_fits =
+    let rest = rest_of_word count power small in
+    let high : hash / count < 2 ^ rest.0 =
+      (div-lt_iff_lt-mul (some_power count power)).1 (subst (λ it. hash < it) (sym rest.1) hash_fits) in
+    go (hash / count) (2 ^ rest.0) high rest.1
+  where
+    go : (high times : ℕ) → high < times → times * count ≡ 2 ^ 64 → high * count + item < 2 ^ 64
+    go high (suc times) below is = grind only (below, is, item_fits)
+    go _ zero below _ = absurd (omega only (below))
+
+pub masked : (count n : ℕ) → IsPower count → bit_and n (count - 1) ≡ n % count
+masked count n (k, is) =
+    ap (λ it. bit_and n (it - 1)) is ∙ bit_and-two-pow-sub-one k n ∙ ap (λ it. n % it) (sym is)
+
+pub code_is : (count hash item : ℕ) → hash - hash % count + item ≡ code count hash item
+code_is count hash item =
+    let splits : hash % count + hash / count * count ≡ hash = mod-add-div' hash count in
+    omega only (splits)
+
+-- ---- How many slots are empty
+
+abbrev pub one_if_empty : ℕ → ℕ
+one_if_empty slot = cond (eqb slot empty) 1 0
+
+pub empties_set : (slots : List ℕ) (at old new : ℕ) → Holds slots at old
+    → empties (set slots at new) + one_if_empty old ≡ empties slots + one_if_empty new
+empties_set [] _ _ _ there = absurd (cc only (there))
+empties_set (slot ∷ rest) zero old new there =
+    let same : slot ≡ old = same_some there in
+    ap (λ it. one_if_empty new + empties rest + one_if_empty it) (sym same) ∙ omega
+empties_set (slot ∷ rest) (suc at) old new there = omega only (empties_set rest at old new there)
+
+pub empties_most : (slots : List ℕ) → empties slots ≤ length slots
+empties_most [] = omega
+empties_most (slot ∷ rest) = go (eqb slot empty) (empties_most rest)
+  where
+    go : (b : Bool) → empties rest ≤ length rest → cond b 1 0 + empties rest ≤ suc (length rest)
+    go true most = omega only (most)
+    go false most = omega only (most)
+
+pub empties_all : (count : ℕ) → empties (replicate count empty) ≡ count
+unfolding replicate
+empties_all zero = refl
+empties_all (suc count) = omega only (empties_all count)
+
+some_empty : (slots : List ℕ) → 0 < empties slots → (at : ℕ) × Holds slots at empty
+some_empty [] any = absurd (omega only (any))
+some_empty (slot ∷ rest) any =
+    elim (same_or_not slot empty) [
+      | inl same ↦ (0, ap (λ it. Option.some it) same)
+      | inr other ↦
+          let more : 0 < empties rest = grind only (any, other) in
+          let found = some_empty rest more in (suc found.0, found.1)
+    ]
+
+-- ---- Why each search ends
+
+-- There is an empty slot in fewer steps than this.
+abbrev Near : (slots : List ℕ) (fuel at : ℕ) → Type 0
+Near slots fuel at = (steps : ℕ) × (steps < fuel) × Holds slots ((at + steps) % length slots) empty
+
+mod _ (slots : List ℕ) where
+  nearer : (fuel at : ℕ) → at < length slots → ¬ Holds slots at empty → Near slots (suc fuel) at
+      → Near slots fuel (suc at % length slots)
+  nearer fuel at inside filled (zero, _, there) =
+      absurd (filled (ap (get_elem? slots) (sym (ap (λ it. it % length slots) (omega) ∙ mod-eq_of_lt inside)) ∙ there))
+  nearer fuel at inside filled (suc steps, below, there) =
+      (steps, omega only (below),
+        ap (get_elem? slots)
+          (mod-add-mod (suc at) (length slots) steps ∙ ap (λ it. it % length slots) (omega))
+        ∙ there)
+
+  gap_step : (fuel at slot : ℕ) → Holds slots at slot → slot ≢ empty
+      → gap (suc fuel) slots at ≡ suc (gap fuel slots (suc at % length slots))
+  gap_step fuel at slot there filled =
+      ap (λ found. elim found [
+        | some slot ↦ cond (eqb slot empty) 0 (suc (gap fuel slots (suc at % length slots)))
+        | none ↦ 0
+      ]) there
+      ∙ grind only (filled)
+
+  gap_none : (fuel at slot : ℕ) → Holds slots at slot → slot ≡ empty → gap (suc fuel) slots at ≡ 0
+  gap_none fuel at slot there is =
+      ap (λ found. elim found [
+        | some slot ↦ cond (eqb slot empty) 0 (suc (gap fuel slots (suc at % length slots)))
+        | none ↦ 0
+      ]) there
+      ∙ grind only (is)
+
+  gap_settles : (fuel at : ℕ) → at < length slots → Near slots fuel at → gap (suc fuel) slots at ≡ gap fuel slots at
+  gap_settles zero _ _ (_, below, _) = absurd (omega only (below))
+  gap_settles (suc fuel) at inside near =
+      let here = has_some slots at inside in
+      elim (same_or_not here.0 empty) [
+        | inl is ↦ gap_none (suc fuel) at here.0 here.1 is ∙ sym (gap_none fuel at here.0 here.1 is)
+        | inr filled ↦
+            let next_inside : suc at % length slots < length slots = mod-lt (suc at) (omega only (inside)) in
+            let next =
+              nearer fuel at inside (λ it. filled (same_some (sym here.1 ∙ it))) near in
+            gap_step (suc fuel) at here.0 here.1 filled
+            ∙ ap suc (gap_settles fuel (suc at % length slots) next_inside next)
+            ∙ sym (gap_step fuel at here.0 here.1 filled)
+      ]
+
+  near_any : 0 < empties slots → (at : ℕ) → at < length slots → Near slots (length slots) at
+  near_any any at inside =
+      let found = some_empty slots any in
+      let below = at_bound slots found.0 found.1 in
+      let count = length slots in
+      ((found.0 + count - at) % count, mod-lt (found.0 + count - at) (omega only (inside)),
+        ap (get_elem? slots)
+          (add-mod-mod at (found.0 + count - at) count
+          ∙ ap (λ it. it % count) (omega only (inside))
+          ∙ add-mod_right found.0 count
+          ∙ mod-eq_of_lt below)
+        ∙ found.1)
+
+  pub gap_smaller : 0 < empties slots → (at slot : ℕ) → Holds slots at slot → slot ≢ empty
+      → gap (length slots) slots (suc at % length slots) < gap (length slots) slots at
+  gap_smaller any at slot there filled = go (length slots) refl
+    where
+      inside : at < length slots
+      inside = at_bound slots at there
+      go : (count : ℕ) → count ≡ length slots
+          → gap count slots (suc at % length slots) < gap count slots at
+      go zero is = absurd (omega only (is, inside))
+      go (suc fuel) is =
+          let near : Near slots (suc fuel) at = subst (λ it. Near slots it at) (sym is) (near_any any at inside) in
+          let next = nearer fuel at inside (λ it. filled (same_some (sym there ∙ it))) near in
+          let next_inside : suc at % length slots < length slots = mod-lt (suc at) (omega only (inside)) in
+          omega only (gap_settles fuel (suc at % length slots) next_inside next, gap_step fuel at slot there filled)

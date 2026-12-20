@@ -1,0 +1,312 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The pairs of the entries, and what changes to the entries do to them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Hash use Respects, hashes_alike
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_end, at_front, at_set_other, at_set_same, has_some, same_elements, same_or_not
+from Rattle.core.specs.Traits.Cmp use IsEquivalence
+from Rattle.core.specs.Traits.Hash use Digest, Hashes, IsFixed, IsFunction, State
+from Rattle.indexmap.crate.proofs.Lists use
+    at_map, at_map_back, either, first_at, first_past, place_fails, place_map, swapped_is,
+    without_after, without_before
+from Rattle.indexmap.crate.proofs.Slots use same_some
+from Rattle.indexmap.specs use
+    Apart, Picks, Sound, against, change, entry_place, find_full, full, inserted, inserted_at, keys, last, pair_of, pairs_of,
+    place, swapped_out, with_value, without
+from Rattle.indexmap.types use entries-Entry
+from Rattle.std.specs.Lemmas.Query use same_class
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, get_elem?-eq-none, length, length-append, length-map, length-take, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, map-append, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {K V : Type 0} where
+  -- The place of a key among the pairs and among the entries.
+  pub place_keys : (test : K → Bool) (entries : List (entries-Entry K V))
+      → place test (keys (pairs_of entries)) ≡ entry_place test entries
+  place_keys test entries =
+      place_map (λ pair. pair.0) test (pairs_of entries) ∙ place_map pair_of (λ pair. test pair.0) entries
+
+  -- ---- What is in a list of entries, said of its pairs
+
+  pub pair_at : (entries : List (entries-Entry K V)) (i : ℕ) {entry : entries-Entry K V}
+      → get_elem? entries i ≡ some entry
+      → get_elem? (pairs_of entries) i ≡ some (entry.key, entry.value)
+  pair_at entries i {entry} there = at_map pair_of entries i entry there
+
+  pub pairs_set : (entries : List (entries-Entry K V)) (i : ℕ) (entry : entries-Entry K V) (value : V)
+      → get_elem? entries i ≡ some entry
+      → pairs_of (set entries i (record entry { value = value })) ≡ with_value i value (pairs_of entries)
+  pairs_set [] _ _ _ there = absurd (cc only (there))
+  pairs_set (first ∷ rest) zero entry value there =
+      ap (λ it. (it.key, value) ∷ pairs_of rest) (sym (same_some there))
+  pairs_set (first ∷ rest) (suc i) entry value there =
+      ap (λ it. pair_of first ∷ it) (pairs_set rest i entry value there)
+
+  pub pairs_take : (count : ℕ) (entries : List (entries-Entry K V))
+      → pairs_of (take count entries) ≡ take count (pairs_of entries)
+  pairs_take zero _ = refl
+  pairs_take (suc _) [] = refl
+  pairs_take (suc count) (first ∷ rest) = ap (λ it. pair_of first ∷ it) (pairs_take count rest)
+
+  pairs_drop : (count : ℕ) (entries : List (entries-Entry K V))
+      → pairs_of (drop count entries) ≡ drop count (pairs_of entries)
+  pairs_drop zero _ = refl
+  pairs_drop (suc _) [] = refl
+  pairs_drop (suc count) (_ ∷ rest) = pairs_drop count rest
+
+  pub pairs_without : (i : ℕ) (entries : List (entries-Entry K V))
+      → pairs_of (without i entries) ≡ without i (pairs_of entries)
+  pairs_without i entries =
+      map-append pair_of (take i entries) (drop (suc i) entries)
+      ∙ ap (λ it. it ++ pairs_of (drop (suc i) entries)) (pairs_take i entries)
+      ∙ ap (λ it. take i (pairs_of entries) ++ it) (pairs_drop (suc i) entries)
+
+  pairs_write : (entries : List (entries-Entry K V)) (i : ℕ) (entry : entries-Entry K V)
+      → pairs_of (set entries i entry) ≡ set (pairs_of entries) i (pair_of entry)
+  pairs_write [] _ _ = refl
+  pairs_write (_ ∷ _) zero _ = refl
+  pairs_write (first ∷ rest) (suc i) entry = ap (λ it. pair_of first ∷ it) (pairs_write rest i entry)
+
+  pub pairs_length : (entries : List (entries-Entry K V)) → length (pairs_of entries) ≡ length entries
+  pairs_length entries = length-map entries pair_of
+
+  pairs_last : (entries : List (entries-Entry K V)) (end : entries-Entry K V) → last entries ≡ some end
+      → last (pairs_of entries) ≡ some (pair_of end)
+  pairs_last entries end is =
+      ap (λ it. get_elem? (pairs_of entries) (it - 1)) (pairs_length entries) ∙ pair_at entries (length entries - 1) is
+
+  pub pairs_swapped : (i : ℕ) (entries : List (entries-Entry K V)) → i < length entries
+      → pairs_of (swapped_out i entries) ≡ swapped_out i (pairs_of entries)
+  pairs_swapped i entries below =
+      let end = has_some entries (length entries - 1) (omega only (below)) in
+      ap pairs_of (swapped_is entries i end.0 end.1) ∙ pairs_take (length entries - 1) (set entries i end.0)
+      ∙ ap (take (length entries - 1)) (pairs_write entries i end.0)
+      ∙ ap (λ it. take (it - 1) (set (pairs_of entries) i (pair_of end.0))) (sym (pairs_length entries))
+      ∙ sym (swapped_is (pairs_of entries) i (pair_of end.0) (pairs_last entries end.0 end.1))
+
+  -- ---- What `find_full` gives
+
+  pub full_is : (test : K → Bool) (entries : List (entries-Entry K V)) (i : ℕ) (entry : entries-Entry K V)
+      → place test (keys (pairs_of entries)) ≡ some i
+      → get_elem? entries i ≡ some entry
+      → find_full test (pairs_of entries) ≡ some (i, entry.key, entry.value)
+  full_is test entries i entry place_is there =
+      ap (λ it. full it (pairs_of entries)) place_is
+      ∙ ap (λ it. elim it [ some pair ↦ some (i, pair.0, pair.1) | none ↦ none ]) (pair_at entries i there)
+
+-- ---- No two keys are equal
+
+mod _ {K V : Type 0} (eq : K → K → Bool) (hashes : K → ℕ → Type 0) where
+  -- Each entry was there before, maybe with another value, and none is there twice.
+  pub record Comes (old new : List (entries-Entry K V)) : Type 0 where
+    pub from : ℕ → ℕ
+    pub there : (i : ℕ) (entry : entries-Entry K V) → get_elem? new i ≡ some entry
+        → (before : entries-Entry K V) × (get_elem? old (from i) ≡ some before) × (before.key ≡ entry.key)
+          × (before.hash ≡ entry.hash)
+    pub once : (i j : ℕ) → i < length new → j < length new → from i ≡ from j → i ≡ j
+
+  pub still_sound : (old new : List (entries-Entry K V)) → Comes old new → Sound eq hashes old → Sound eq hashes new
+  still_sound old new comes sound = record {
+    hashed = λ i entry there.
+        let was = comes.there i entry there in
+        subst (λ key. hashes key entry.hash) was.2
+          (subst (hashes was.0.key) was.3 (sound.hashed (comes.from i) was.0 was.1));
+    apart = λ i j one other there_i there_j same.
+        let first = comes.there i one there_i in
+        let second = comes.there j other there_j in
+        comes.once i j (at_bound new i there_i) (at_bound new j there_j)
+          (sound.apart (comes.from i) (comes.from j) first.0 second.0 first.1 second.1
+            (ap (λ it. eq it second.0.key) first.2 ∙ ap (eq one.key) second.2 ∙ same));
+  }
+
+  pub sound_take : (count : ℕ) (entries : List (entries-Entry K V)) → Sound eq hashes entries
+      → Sound eq hashes (take count entries)
+  sound_take count entries =
+      still_sound entries (take count entries)
+        (record {
+          from = λ i. i;
+          there = λ i entry there.
+              let cases : (i < count) ⊎ (count ≤ i) = omega in
+              elim cases [
+                | inl below ↦ (entry, sym (first_at entries count i below) ∙ there, refl, refl)
+                | inr past ↦ absurd (cc only (first_past entries count i past, there))
+              ];
+          once = λ _ _ _ _ same. same;
+        })
+
+  pub sound_set : (entries : List (entries-Entry K V)) (i : ℕ) (entry : entries-Entry K V) (value : V)
+      → get_elem? entries i ≡ some entry
+      → Sound eq hashes entries
+      → Sound eq hashes (set entries i (record entry { value = value }))
+  sound_set entries i entry value there =
+      still_sound entries (set entries i (record entry { value = value }))
+        (record {
+          from = λ i. i;
+          there = λ j other there_j.
+              elim (same_or_not j i) [
+                | inl same ↦
+                    let is : record entry { value = value } ≡ other =
+                      same_some
+                        (sym (at_set_same entries i (record entry { value = value }) (at_bound entries i there))
+                        ∙ ap (get_elem? (set entries i (record entry { value = value }))) (sym same) ∙ there_j) in
+                    (entry, ap (get_elem? entries) same ∙ there, ap (λ it. it.key) is, ap (λ it. it.hash) is)
+                | inr apart ↦
+                    (other, sym (at_set_other entries i j (record entry { value = value }) apart) ∙ there_j, refl, refl)
+              ];
+          once = λ _ _ _ _ same. same;
+        })
+
+  pub sound_without : (gone : ℕ) (entries : List (entries-Entry K V)) → Sound eq hashes entries
+      → Sound eq hashes (without gone entries)
+  sound_without gone entries =
+      still_sound entries (without gone entries)
+        (record {
+          from = λ i. cond (ltb i gone) i (suc i);
+          there = λ i entry there.
+              let cases : (i < gone) ⊎ (gone ≤ i) = omega in
+              elim cases [
+                | inl below ↦
+                    (entry,
+                      ap (get_elem? entries) (grind only (below)) ∙ sym (without_before entries gone i below) ∙ there,
+                      refl, refl)
+                | inr past ↦
+                    (entry,
+                      ap (get_elem? entries) (grind only (past)) ∙ sym (without_after entries gone i past) ∙ there,
+                      refl, refl)
+              ];
+          once = λ i j _ _ same. grind only (same);
+        })
+
+  pub sound_swapped : (gone : ℕ) (entries : List (entries-Entry K V)) → gone < length entries → Sound eq hashes entries
+      → Sound eq hashes (swapped_out gone entries)
+  sound_swapped gone entries below =
+      let end = has_some entries (length entries - 1) (omega only (below)) in
+      let count = length entries - 1 in
+      let changed = set entries gone end.0 in
+      let is = swapped_is entries gone end.0 end.1 in
+      let short : length (take count changed) ≤ count = omega only (length-take count changed) in
+      subst (λ it. Sound eq hashes entries → Sound eq hashes it) (sym is)
+        (still_sound entries (take count changed)
+          (record {
+            from = λ i. cond (eqb i gone) count i;
+            there = λ i entry there.
+                let inside = at_bound (take count changed) i there in
+                let here : get_elem? changed i ≡ some entry =
+                  sym (first_at changed count i (omega only (inside, short))) ∙ there in
+                elim (same_or_not i gone) [
+                  | inl same ↦
+                      let is_end : end.0 ≡ entry =
+                        same_some (sym (at_set_same entries gone end.0 below) ∙ ap (get_elem? changed) (sym same) ∙ here) in
+                      (end.0, ap (get_elem? entries) (grind only (same)) ∙ end.1, ap (λ it. it.key) is_end,
+                        ap (λ it. it.hash) is_end)
+                  | inr apart ↦
+                      (entry,
+                        ap (get_elem? entries) (grind only (apart)) ∙ sym (at_set_other entries gone i end.0 apart) ∙ here,
+                        refl, refl)
+                ];
+            once = λ i j one other same. grind only (same, one, other, short);
+          }))
+
+  pub sound_nil : Sound {K = K} {V = V} eq hashes []
+  sound_nil = record {
+    hashed = λ _ _ there. absurd (cc only (there));
+    apart = λ _ _ _ _ there _ _. absurd (cc only (there));
+  }
+
+  -- A key that is equal to none of them.
+  pub sound_push : IsEquivalence eq → (entries : List (entries-Entry K V)) (entry : entries-Entry K V)
+      → hashes entry.key entry.hash
+      → entry_place (eq entry.key) entries ≡ none
+      → Sound eq hashes entries
+      → Sound eq hashes (entries ++ [ entry ])
+  sound_push laws entries entry is_hash absent sound = record {
+    hashed = λ i other there.
+        elim (which i other there) [
+          | inl before ↦ sound.hashed i other before.1
+          | inr (_, is) ↦ subst (λ it. hashes it.key it.hash) is is_hash
+        ];
+    apart = λ i j one other there_i there_j same.
+        elim (which i one there_i) [
+          | inl before ↦
+              elim (which j other there_j) [
+                | inl before_too ↦ sound.apart i j one other before.1 before_too.1 same
+                | inr (_, is) ↦
+                    absurd
+                      (fails i one before.1
+                        (laws.symm entry.key one.key ∙ ap (λ it. eq one.key it.key) is ∙ same))
+              ]
+          | inr (at, is) ↦
+              elim (which j other there_j) [
+                | inl before ↦ absurd (fails j other before.1 (ap (λ it. eq it.key other.key) is ∙ same))
+                | inr (at_too, _) ↦ at ∙ sym at_too
+              ]
+        ];
+  }
+    where
+      fails : (i : ℕ) (other : entries-Entry K V) → get_elem? entries i ≡ some other → eq entry.key other.key ≡ true → ⊥
+      fails = place_fails (λ it. eq entry.key it.key) entries absent
+      which : (i : ℕ) (other : entries-Entry K V) → get_elem? (entries ++ [ entry ]) i ≡ some other
+          → ((i < length entries) × (get_elem? entries i ≡ some other)) ⊎ ((i ≡ length entries) × (entry ≡ other))
+      which i other there =
+          let cases : (i < length entries) ⊎ (i ≡ length entries) ⊎ (length entries < i) = omega in
+          elim cases [
+            | inl below ↦ inl (below, sym (at_front entries [ entry ] i below) ∙ there)
+            | inr (inl same) ↦
+                inr
+                  (same,
+                    same_some (sym (at_end entries entry) ∙ ap (get_elem? (entries ++ [ entry ])) (sym same) ∙ there))
+            | inr (inr past) ↦
+                absurd
+                  (omega only
+                    (past, at_bound (entries ++ [ entry ]) i there, length-append entries [ entry ]))
+          ]
+
+  pub sound_keys : (entries : List (entries-Entry K V)) → Sound eq hashes entries → Apart eq (keys (pairs_of entries))
+  sound_keys entries sound i j x y there_i there_j same =
+      let one = back i x there_i in
+      let other = back j y there_j in
+      sound.apart i j one.0 other.0 one.1 other.1 (ap (λ it. eq it other.0.key) one.2 ∙ ap (eq x) other.2 ∙ same)
+    where
+      back : (i : ℕ) (key : K) → get_elem? (keys (pairs_of entries)) i ≡ some key
+          → (entry : entries-Entry K V) × (get_elem? entries i ≡ some entry) × (entry.key ≡ key)
+      back i key there =
+          let pair = at_map_back (λ (it : K × V). it.0) (pairs_of entries) i key there in
+          let entry = at_map_back (λ (it : entries-Entry K V). pair_of it) entries i pair.0 pair.1 in
+          (entry.0, entry.1, ap (λ it. it.0) entry.2 ∙ pair.2)
+
+-- ---- The search
+
+-- A hasher that always starts the same way gives a key one hash, and equal keys the same.
+for_keys : {K : Type 0} {starts : Digest → State → Type 0} (hash : K → State → State) → IsFixed starts
+    → IsFunction (Hashes starts hash)
+for_keys hash fixed key m n one other =
+    fixed (hash key) m n (hashes_alike (λ write. write) (hash key) (λ _. refl) one)
+      (hashes_alike (λ write. write) (hash key) (λ _. refl) other)
+
+pub picks : {K V R : Type 0} (eq : K → K → Bool) (hash : K → State → State) (ask : R → R → Bool)
+    (ask_hash : R → State → State) (borrowed : K → R) (key : R) (starts : Digest → State → Type 0) (number : ℕ)
+    (entries : List (entries-Entry K V))
+    → IsEquivalence ask
+    → Respects ask ask_hash
+    → ((x y : K) → ask (borrowed x) (borrowed y) ≡ eq x y)
+    → ((x : K) (state : State) → ask_hash (borrowed x) state ≡ hash x state)
+    → IsFixed starts
+    → Hashes starts ask_hash key number
+    → Sound eq (Hashes starts hash) entries
+    → Picks (against ask borrowed key) number entries
+picks eq hash ask ask_hash borrowed key starts number entries laws respects keeps_eq keeps_hash fixed is sound = record {
+  alone = λ i j one other there_i there_j passes passes_too.
+      sound.apart i j one other there_i there_j
+        (sym (same_class borrowed laws eq keeps_eq key one.key other.key passes) ∙ passes_too);
+  hashed = λ i entry there passes.
+      for_keys hash fixed entry.key entry.hash number (sound.hashed i entry there)
+        (hashes_alike hash entry.key
+          (λ state. respects key (borrowed entry.key) passes state ∙ keeps_hash entry.key state) is);
+}

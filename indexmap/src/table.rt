@@ -1,0 +1,217 @@
+// Copyright 2026 The indexmap-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The hash table that finds an entry's number. It has no keys: those are in the entries.
+//!
+//! Its slots are in a ring. The low bits of a hash say where the search for it starts, and it goes on to the next slot
+//! until it finds the entry, or an empty slot.
+
+ghost { from Prim.Native.Nat use suc };
+
+use crate::entries::Entry;
+use std::mem;
+
+/// What a slot has if it was never filled since the table was made.
+pub(crate) const EMPTY: u64 = 0xffff_ffff_ffff_ffff;
+
+/// The fewest slots, if there are any, and the most.
+const FEWEST: usize = 8;
+const MOST: usize = 1 << 63;
+
+/// A slot has the number of an entry in its low bits, as many as it takes to count the slots, and the entry's hash
+/// above them. No entry has the greatest of these numbers. A slot with that number is `EMPTY`, or has no high bits, and
+/// then its entry went and the search goes on.
+#[derive(Drop)]
+pub(crate) struct Table {
+    /// Their number is a power of two, or 0.
+    slots: Vec<u64>,
+    /// How many empty slots may still be filled.
+    room: usize,
+
+    ghost ring: { 0 < length slots → specs.table.IsRing slots },
+    ghost spare: { room ≤ specs.table.empties slots - 1 },
+}
+
+/// How many of this many slots may be filled.
+#[inline(always)]
+fn limit(slots: usize) -> usize
+    ensures { result ≡ slots / 8 * 5 }
+{
+    slots / 8 * 5
+}
+
+/// What a slot has for this entry.
+#[inline(always)]
+fn code(slots: usize, hash: u64, item: usize) -> u64
+    requires { specs.table.IsPower slots × suc item < slots }
+    ensures { result ≡ specs.table.code slots hash item }
+{
+    hash - (hash & (slots - 1) as u64) + item as u64
+}
+
+/// The next slot of the ring.
+#[inline(always)]
+fn after(slots: usize, at: usize) -> usize
+    requires { specs.table.IsPower slots × at < slots }
+    ensures { result ≡ suc at % slots }
+{
+    (at + 1) & (slots - 1)
+}
+
+impl Table {
+    pub(crate) fn new() -> Table
+        ensures { (result.slots ≡ []) × (result.room ≡ 0) }
+    {
+        Table { slots: Vec::new(), room: 0 }
+    }
+
+    #[inline(always)]
+    pub(crate) fn slots(&self) -> &[u64]
+        ensures { result.now ≡ self.now.slots }
+        ensures ring { 0 < length self.now.slots → specs.table.IsRing self.now.slots }
+    {
+        &self.slots
+    }
+
+    #[inline(always)]
+    pub(crate) fn room(&self) -> usize
+        ensures { result ≡ self.now.room }
+        ensures spare { 0 < result → 0 < length self.now.slots }
+    {
+        self.room
+    }
+
+    /// Puts an entry's number in a slot that has none.
+    #[inline(always)]
+    pub(crate) fn fill(&mut self, at: usize, hash: u64, item: usize)
+        requires { 0 < self.old.room × suc item < length self.old.slots }
+        requires vacant { specs.table.IsVacant self.old.slots hash at }
+        ensures size { length self.new.slots ≡ length self.old.slots }
+        ensures {
+            (hashes : specs.table.Hashes) → specs.table.Files hashes self.old.slots → hashes item ≡ None
+            → specs.table.Files (specs.table.with_at item (Some hash) hashes) self.new.slots
+        }
+    {
+        if self.slots[at] == EMPTY {
+            self.room -= 1;
+        }
+        self.slots[at] = code(self.slots.len(), hash, item);
+    }
+
+    /// Where the number of this entry is.
+    #[inline]
+    pub(crate) fn place(&self, hash: u64, item: usize) -> usize
+        requires {
+            (hashes : specs.table.Hashes) × specs.table.Files hashes self.now.slots × (hashes item ≡ Some hash)
+        }
+        ensures { specs.table.Holds self.now.slots result (specs.table.code (length self.now.slots) hash item) }
+    {
+        let slots: &[u64] = &self.slots;
+        let count = slots.len();
+        let wanted = code(count, hash, item);
+        let mut at = hash as usize & (count - 1);
+        'place: while slots[at] != wanted {
+            at = after(count, at);
+        }
+        at
+    }
+
+    /// Takes the number out of a slot.
+    #[inline]
+    pub(crate) fn erase(&mut self, at: usize)
+        requires { at < length self.old.slots }
+        requires filled { ¬ specs.table.Holds self.old.slots at specs.table.empty }
+        ensures size { length self.new.slots ≡ length self.old.slots }
+        ensures {
+            (hashes : specs.table.Hashes) (slot : ℕ) → specs.table.Files hashes self.old.slots
+            → specs.table.Holds self.old.slots at slot
+            → specs.table.Files (specs.table.with_at (slot % length self.old.slots) None hashes) self.new.slots
+        }
+    {
+        let count = self.slots.len();
+        if self.slots[after(count, at)] == EMPTY {
+            self.slots[at] = EMPTY;
+            self.room += 1;
+        } else {
+            self.slots[at] = (count - 1) as u64;
+        }
+    }
+
+    /// An entry with this hash gets another number.
+    #[inline]
+    pub(crate) fn rename(&mut self, hash: u64, from: usize, to: usize)
+        requires { suc to < length self.old.slots }
+        requires filed {
+            (hashes : specs.table.Hashes) × specs.table.Files hashes self.old.slots × (hashes from ≡ Some hash)
+        }
+        ensures size { length self.new.slots ≡ length self.old.slots }
+        ensures {
+            (hashes : specs.table.Hashes) → specs.table.Files hashes self.old.slots
+            → hashes from ≡ Some hash → hashes to ≡ None
+            → specs.table.Files
+              (specs.table.with_at to (Some hash) (specs.table.with_at from None hashes)) self.new.slots
+        }
+    {
+        let at = self.place(hash, from);
+        self.slots[at] = code(self.slots.len(), hash, to);
+    }
+
+    /// Puts just these entries in the table, which gets this many slots.
+    pub(crate) fn file<K, V>(&mut self, entries: &[Entry<K, V>], count: usize)
+        requires { specs.table.IsPower count × length entries.now ≤ count / 8 * 5 }
+        requires some { 0 < count / 8 }
+        ensures { specs.table.Files (specs.hashes_of entries.now) self.new.slots }
+        ensures size { (length self.new.slots ≡ count) × (self.new.room ≡ count / 8 * 5 - length entries.now) }
+    {
+        // The slots that there were may be used again, if there are enough.
+        let mut slots = mem::replace(&mut self.slots, Vec::new());
+        slots.clear();
+        slots.resize_with_copies(count, EMPTY);
+        let mut item = 0;
+        'file: while item < entries.len() {
+            let hash = entries[item].hash;
+            let at = vacancy(&slots, hash);
+            slots[at] = code(count, hash, item);
+            item += 1;
+        }
+        self.slots = slots;
+        self.room = limit(count) - entries.len();
+    }
+
+    /// The same after the entries changed places. The table stays as large as it is, if that is enough.
+    pub(crate) fn file_again<K, V>(&mut self, entries: &[Entry<K, V>])
+        requires { length entries.now ≤ 5 * 2 ^ 60 }
+        ensures { specs.table.Files (specs.hashes_of entries.now) self.new.slots }
+    {
+        let mut count = self.slots.len();
+        if count < FEWEST || limit(count) < entries.len() {
+            count = slots_for(entries.len());
+        }
+        self.file(entries, count);
+    }
+}
+
+/// An empty slot for an entry with this hash.
+#[inline]
+pub(crate) fn vacancy(slots: &[u64], hash: u64) -> usize
+    requires { specs.table.IsRing slots.now }
+    ensures { specs.table.IsVacant slots.now hash result }
+{
+    let mut at = hash as usize & (slots.len() - 1);
+    'vacancy: while slots[at] != EMPTY {
+        at = after(slots.len(), at);
+    }
+    at
+}
+
+/// How many slots are enough for this many entries, up to more than the memory has room for.
+pub(crate) fn slots_for(entries: usize) -> usize
+    ensures { specs.table.IsPower result × min entries (5 * 2 ^ 60) ≤ result / 8 * 5 }
+    ensures some { 0 < result / 8 }
+{
+    let mut slots = FEWEST;
+    'grow: while limit(slots) < entries && slots < MOST {
+        slots *= 2;
+    }
+    slots
+}

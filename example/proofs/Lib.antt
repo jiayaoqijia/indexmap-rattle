@@ -1,0 +1,37 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget, refl
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.contracts use cmp-scalars-impl-PartialEq-for-u64-members
+from Rattle.example.crate.needs use number_of-returns-clause-stays-goal, number_of-returns-goal
+from Rattle.indexmap.specs use KeepsKeys, inserted, keys
+from Rattle.indexmap.specs.Lemmas use inserted_there, keeps_inserted, keeps_same, key_stays
+from native.List use get_elem?
+from std.Bool use true
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- The index that `insert_full` gives is that of a key that is equal to this one, so of this one.
+pub number_of-returns {𝓁} : number_of-returns-goal {𝓁}
+number_of-returns known =
+    let key = known.args.key in
+    let equal = (cmp-scalars-impl-PartialEq-for-u64-members {𝓁}).eq in
+    let itself : equal key key ≡ true = grind in
+    let there = inserted_there equal key tt known.args.numbers.old itself in
+    let same : there.0 ≡ key = grind only (there.2) in
+    ap (λ it. get_elem? (keys it) known.insert_full.result.0) known.insert_full.ensures.after
+    ∙ ap (λ it. get_elem? (keys (inserted equal key tt known.args.numbers.old)) it.0) known.insert_full.ensures.value
+    ∙ there.1 ∙ ap some same
+
+-- No key changes its index.
+pub number_of-returns-clause-stays {𝓁} : number_of-returns-clause-stays-goal {𝓁}
+number_of-returns-clause-stays known =
+    let old = known.args.numbers.old in
+    let equal = (cmp-scalars-impl-PartialEq-for-u64-members {𝓁}).eq in
+    key_stays old known.args.numbers.new
+      (subst (KeepsKeys old) (sym known.insert_full.ensures.after)
+        (keeps_inserted equal known.args.key tt old old (keeps_same old)))

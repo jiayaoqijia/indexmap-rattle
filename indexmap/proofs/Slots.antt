@@ -1,0 +1,257 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The slots of the hash table: what filling one and emptying one does to the entries that it has.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set, at_set_other, at_set_same, same_or_not
+from Rattle.indexmap.specs.Table use
+    FilesIn, Hashes, Holds, IsPower, Leads, code, empties, empty, gap, spot, with_at
+pub from Rattle.indexmap.specs.Lemmas use same_some
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, set
+from native.Nat use mod-add-mod, mod-eq_of_lt, mod-lt, mul-add-mod_self_right, one-le-pow
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Numbers
+
+-- The same entries, so the same table.
+pub files_same : {count : ℕ} {slots : List ℕ} (one other : Hashes) → ((item : ℕ) → one item ≡ other item)
+    → FilesIn count one slots
+    → FilesIn count other slots
+files_same {count} {slots} one other each files = subst (λ it. FilesIn count it slots) (fun_ext each) files
+
+pub some_power : (count : ℕ) → IsPower count → 0 < count
+some_power count (k, is) = subst (λ it. 0 < it) (sym is) (one-le-pow k 2 (omega))
+
+pub code_low : (count hash item : ℕ) → item < count → code count hash item % count ≡ item
+code_low count hash item small = mul-add-mod_self_right (hash / count) count item ∙ mod-eq_of_lt small
+
+pub spot_next : (count hash step : ℕ) → suc (spot count hash step) % count ≡ spot count hash (suc step)
+spot_next count hash step =
+    ap (λ it. it % count) (omega)
+    ∙ mod-add-mod (hash + step) count 1
+    ∙ ap (λ it. it % count) (omega)
+
+pub spot_start : (count hash : ℕ) → hash % count ≡ spot count hash 0
+spot_start count hash = ap (λ it. it % count) (omega)
+
+-- ---- A search
+
+-- The first slots of a search for this hash don't have this.
+abbrev pub Misses : (count : ℕ) → List ℕ → (hash wanted steps : ℕ) → Type 0
+Misses count slots hash wanted steps = (step : ℕ) → step < steps → ¬ Holds slots (spot count hash step) wanted
+
+pub misses_none : (count : ℕ) (slots : List ℕ) (hash wanted : ℕ) → Misses count slots hash wanted 0
+misses_none _ _ _ _ _ below = absurd (omega only (below))
+
+pub misses_on : (count : ℕ) (slots : List ℕ) (hash wanted steps : ℕ) → Misses count slots hash wanted steps
+    → ¬ Holds slots (spot count hash steps) wanted
+    → Misses count slots hash wanted (suc steps)
+misses_on count slots hash wanted steps misses here step below =
+    elim (same_or_not step steps) [
+      | inl same ↦ subst (λ it. ¬ Holds slots (spot count hash it) wanted) (sym same) here
+      | inr other ↦ misses step (omega only (below, other))
+    ]
+
+-- A write of something else keeps that.
+pub misses_write : (count : ℕ) (slots : List ℕ) (hash wanted steps at new : ℕ) → Misses count slots hash wanted steps
+    → new ≢ wanted
+    → Misses count (set slots at new) hash wanted steps
+misses_write count slots hash wanted steps at new misses other step below there =
+    elim (at_set slots at (spot count hash step) new there) [
+      | inl (_, is) ↦ other (sym is)
+      | inr (_, was) ↦ misses step below was
+    ]
+
+-- ---- Which entries there are
+
+with_none : (hashes : Hashes) (item i hash : ℕ) → with_at item none hashes i ≡ some hash
+    → (i ≢ item) × (hashes i ≡ some hash)
+with_none hashes item i hash is =
+    elim (same_or_not i item) [
+      | inl same ↦ absurd (grind only (is, same))
+      | inr other ↦ (other, grind only (is, other))
+    ]
+
+pub without_it : (hashes : Hashes) (item i : ℕ) → i ≢ item → with_at item none hashes i ≡ hashes i
+without_it hashes item i other = grind only (other)
+
+with_some : (hashes : Hashes) (item new i hash : ℕ) → with_at item (some new) hashes i ≡ some hash
+    → ((i ≡ item) × (hash ≡ new)) ⊎ ((i ≢ item) × (hashes i ≡ some hash))
+with_some hashes item new i hash is =
+    elim (same_or_not i item) [
+      | inl same ↦ inl (same, grind only (is, same))
+      | inr other ↦ inr (other, grind only (is, other))
+    ]
+
+pub with_it : (hashes : Hashes) (item new i : ℕ) → i ≡ item → with_at item (some new) hashes i ≡ some new
+with_it hashes item new i same = grind only (same)
+
+pub beside_it : (hashes : Hashes) (item new i : ℕ) → i ≢ item → with_at item (some new) hashes i ≡ hashes i
+beside_it hashes item new i other = grind only (other)
+
+mod _ (count : ℕ) (hashes : Hashes) (slots : List ℕ) (some_slots : 0 < count) (ends : empty % count ≡ count - 1)
+    (files : FilesIn count hashes slots) where
+  -- An entry's slot isn't empty, and no mark either.
+  pub code_is_filled : (item hash : ℕ) → hashes item ≡ some hash → code count hash item ≢ empty
+  code_is_filled item hash is same =
+      let below = files.below item hash is in
+      let low : item ≡ count - 1 =
+        sym (code_low count hash item (omega only (below))) ∙ ap (λ it. it % count) same ∙ ends in
+      omega only (below, low)
+
+  -- ---- Emptying a slot
+
+  mod _ (at old new : ℕ) (here : Holds slots at old) (is_mark : new % count ≡ count - 1)
+      (goes_on : (new ≢ empty) ⊎ Holds slots (suc at % count) empty) where
+    kept_apart : (item hash : ℕ) → item ≢ old % count → hashes item ≡ some hash
+        → (place : ℕ) → Holds slots place (code count hash item) → place ≢ at
+    kept_apart item hash other is place there same =
+        let low = code_low count hash item (omega only (files.below item hash is)) in
+        let both : code count hash item ≡ old = same_some (sym there ∙ ap (get_elem? slots) same ∙ here) in
+        other (sym low ∙ ap (λ it. it % count) both)
+
+    still_leads : (item hash steps : ℕ) → hashes item ≡ some hash
+        → Holds slots (spot count hash steps) (code count hash item) → Leads count slots hash steps
+        → Leads count (set slots at new) hash steps
+    still_leads item hash steps is there leads step below now_empty =
+        elim (at_set slots at (spot count hash step) new now_empty) [
+          | inl (same, new_is) ↦
+              elim goes_on [
+                | inl filled ↦ filled (sym new_is)
+                | inr next ↦
+                    let after : Holds slots (spot count hash (suc step)) empty =
+                      ap (get_elem? slots) (sym (spot_next count hash step) ∙ ap (λ it. suc it % count) same) ∙ next in
+                    elim (same_or_not (suc step) steps) [
+                      | inl last ↦
+                          code_is_filled item hash is
+                            (same_some (sym there ∙ ap (λ it. get_elem? slots (spot count hash it)) (sym last) ∙ after))
+                      | inr before ↦ leads (suc step) (omega only (below, before)) after
+                    ]
+              ]
+          | inr (_, was) ↦ leads step below was
+        ]
+
+    pub emptied : FilesIn count (with_at (old % count) none hashes) (set slots at new)
+    emptied = record {
+      reach = λ item hash is.
+          let parts = with_none hashes (old % count) item hash is in
+          let found = files.reach item hash parts.1 in
+          (found.0,
+            at_set_other slots at (spot count hash found.0) new
+              (kept_apart item hash parts.0 parts.1 (spot count hash found.0) found.1)
+            ∙ found.1,
+            still_leads item hash found.0 parts.1 found.1 found.2);
+      below = λ item hash is. files.below item hash (with_none hashes (old % count) item hash is).1;
+      only = λ place slot there is_code.
+          elim (at_set slots at place new there) [
+            | inl (_, slot_is) ↦ absurd (is_code (ap (λ it. it % count) slot_is ∙ is_mark))
+            | inr (elsewhere, was) ↦
+                let found = files.only place slot was is_code in
+                let other : slot % count ≢ old % count =
+                  λ same. elsewhere (files.once place at slot old was here same is_code) in
+                (found.0, without_it hashes (old % count) (slot % count) other ∙ found.1, found.2)
+          ];
+      once = λ one other slot another at_one at_other same is_code.
+          elim (at_set slots at one new at_one) [
+            | inl (_, slot_is) ↦ absurd (is_code (ap (λ it. it % count) slot_is ∙ is_mark))
+            | inr (_, was_one) ↦
+                elim (at_set slots at other new at_other) [
+                  | inl (_, another_is) ↦ absurd (is_code (same ∙ ap (λ it. it % count) another_is ∙ is_mark))
+                  | inr (_, was_other) ↦ files.once one other slot another was_one was_other same is_code
+                ]
+          ];
+    }
+
+  -- ---- Filling a slot
+
+  mod _ (item hash at old steps : ℕ) (is_new : hashes item ≡ none) (fits : suc item < count) (here : Holds slots at old)
+      (was_mark : old % count ≡ count - 1) (is_spot : at ≡ spot count hash steps) (leads : Leads count slots hash steps) where
+    new : ℕ
+    new = code count hash item
+
+    new_low : code count hash item % count ≡ item
+    new_low = code_low count hash item (omega only (fits))
+
+    new_is_filled : code count hash item ≢ empty
+    new_is_filled same =
+        let low : item ≡ count - 1 = sym new_low ∙ ap (λ it. it % count) same ∙ ends in omega only (fits, low)
+
+    leads_past : (other_hash steps : ℕ) → Leads count slots other_hash steps
+        → Leads count (set slots at (code count hash item)) other_hash steps
+    leads_past other_hash steps before step below now_empty =
+        elim (at_set slots at (spot count other_hash step) (code count hash item) now_empty) [
+          | inl (_, is) ↦ new_is_filled (sym is)
+          | inr (_, was) ↦ before step below was
+        ]
+
+    known_apart : (place slot : ℕ) → Holds slots place slot → slot % count ≢ count - 1 → slot % count ≢ item
+    known_apart place slot there is_code same =
+        let found = files.only place slot there is_code in
+        absurd (cc only (sym is_new ∙ ap hashes (sym same) ∙ found.1))
+
+    pub filled : FilesIn count (with_at item (some hash) hashes) (set slots at (code count hash item))
+    filled = record {
+      reach = λ i other_hash is.
+          elim (with_some hashes item hash i other_hash is) [
+            | inl (same, hash_is) ↦
+                (steps,
+                  ap (λ it. get_elem? (set slots at (code count hash item)) (spot count it steps)) hash_is
+                  ∙ ap (get_elem? (set slots at (code count hash item))) (sym is_spot)
+                  ∙ at_set_same slots at (code count hash item) (at_bound slots at here)
+                  ∙ ap some (ap (λ it. code count it item) (sym hash_is) ∙ ap (code count other_hash) (sym same)),
+                  subst (λ it. Leads count (set slots at (code count hash item)) it steps) (sym hash_is)
+                    (leads_past hash steps leads))
+            | inr (_, was) ↦
+                let found = files.reach i other_hash was in
+                let low = code_low count other_hash i (omega only (files.below i other_hash was)) in
+                let apart : spot count other_hash found.0 ≢ at =
+                  λ same.
+                    let both : code count other_hash i ≡ old =
+                      same_some (sym found.1 ∙ ap (get_elem? slots) same ∙ here) in
+                    let last : i ≡ count - 1 = sym low ∙ ap (λ it. it % count) both ∙ was_mark in
+                    omega only (files.below i other_hash was, last) in
+                (found.0,
+                  at_set_other slots at (spot count other_hash found.0) (code count hash item) apart ∙ found.1,
+                  leads_past other_hash found.0 found.2)
+          ];
+      below = λ i other_hash is.
+          elim (with_some hashes item hash i other_hash is) [
+            | inl (same, _) ↦ omega only (fits, same)
+            | inr (_, was) ↦ files.below i other_hash was
+          ];
+      only = λ place slot there is_code.
+          elim (at_set slots at place (code count hash item) there) [
+            | inl (_, slot_is) ↦
+                let low : slot % count ≡ item = ap (λ it. it % count) slot_is ∙ new_low in
+                (hash, with_it hashes item hash (slot % count) low, slot_is ∙ ap (code count hash) (sym low))
+            | inr (_, was) ↦
+                let found = files.only place slot was is_code in
+                (found.0,
+                  beside_it hashes item hash (slot % count) (known_apart place slot was is_code) ∙ found.1,
+                  found.2)
+          ];
+      once = λ one other slot another at_one at_other same is_code.
+          elim (at_set slots at one (code count hash item) at_one) [
+            | inl (one_is, slot_is) ↦
+                elim (at_set slots at other (code count hash item) at_other) [
+                  | inl (other_is, _) ↦ one_is ∙ sym other_is
+                  | inr (_, was) ↦
+                      absurd
+                        (known_apart other another was (λ last. is_code (same ∙ last))
+                          (sym same ∙ ap (λ it. it % count) slot_is ∙ new_low))
+                ]
+            | inr (_, was_one) ↦
+                elim (at_set slots at other (code count hash item) at_other) [
+                  | inl (_, another_is) ↦
+                      absurd
+                        (known_apart one slot was_one is_code (same ∙ ap (λ it. it % count) another_is ∙ new_low))
+                  | inr (_, was_other) ↦ files.once one other slot another was_one was_other same is_code
+                ]
+          ];
+    }

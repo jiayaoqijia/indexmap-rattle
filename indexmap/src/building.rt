@@ -1,0 +1,105 @@
+// Copyright 2026 The indexmap-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Maps from other things, and what traits of the language ask of a map.
+
+use crate::{IndexMap, SteadyHasher};
+use std::collections::{HashKey, HashQuery};
+use std::hash::Hash;
+use std::ops::Index;
+
+impl<K: Hash, V, S: SteadyHasher + Default> Default for IndexMap<K, V, S> {
+    ghost is_default = { λ it. it ≡ [] };
+
+    fn default() -> IndexMap<K, V, S> {
+        IndexMap::with_hasher(S::default())
+    }
+}
+
+impl<K: Hash + Drop, V: Drop, const N: usize> From<[(K, V); N]> for IndexMap<K, V> {
+    ghost from_gives = { λ pairs map. map ≡ specs.inserted_all K-PartialEq.eq pairs [] };
+
+    fn from(pairs: [(K, V); N]) -> IndexMap<K, V> {
+        let mut map = IndexMap::with_capacity(N);
+        for (key, value) in pairs {
+            map.insert(key, value);
+        }
+        map
+    }
+}
+
+impl<K: Hash + Drop, V: Drop, S: SteadyHasher> Extend<(K, V)> for IndexMap<K, V, S> {
+    ghost extend_gives = { specs.TakesSome K-PartialEq.eq };
+    ghost extend_one_gives = { λ before pair after. after ≡ specs.inserted K-PartialEq.eq pair.0 pair.1 before };
+
+    #[partial]
+    #[never_panics]
+    fn extend<I>(&mut self, pairs: I)
+    where
+        I: IntoIterator<Item = (K, V)> + Drop,
+        I::IntoIter: Drop,
+    {
+        for (key, value) in pairs {
+            self.insert(key, value);
+        }
+    }
+
+    #[inline]
+    fn extend_one(map: &mut Self, pair: (K, V)) {
+        let (key, value) = pair;
+        map.insert(key, value);
+    }
+}
+
+impl<K: Hash + Drop, V: Drop, S: SteadyHasher + Default> FromIterator<(K, V)> for IndexMap<K, V, S> {
+    ghost start_gives = { λ it. it ≡ Some [] };
+    ghost collect_one_gives = {
+        specs.accumulate.AlwaysTakes λ before pair after. after ≡ specs.inserted K-PartialEq.eq pair.0 pair.1 before
+    };
+
+    #[partial]
+    #[never_panics]
+    fn from_iter<I>(pairs: I) -> IndexMap<K, V, S>
+    where
+        I: IntoIterator<Item = (K, V)> + Drop,
+        I::IntoIter: Drop,
+    {
+        let mut map = IndexMap::with_hasher(S::default());
+        map.extend(pairs);
+        map
+    }
+
+    fn start_collecting() -> Option<IndexMap<K, V, S>> {
+        Some(IndexMap::with_hasher(S::default()))
+    }
+
+    #[inline]
+    fn collect_one(map: &mut Self, pair: (K, V), more: usize) -> bool {
+        if more != 0 {
+            map.reserve(more.saturating_add(1));
+        }
+        let (key, value) = pair;
+        map.insert(key, value);
+        true
+    }
+}
+
+impl<K: Hash + HashKey<Q>, V, S: SteadyHasher, Q: HashQuery> Index<Q> for IndexMap<K, V, S> {
+    type Output = V;
+
+    ghost index_gives = {
+        λ map key value.
+          specs.value_of (specs.find (specs.against Q-PartialEq.eq K-Borrow.borrowed key) map) ≡ Some value
+    };
+
+    /// Panics if the key is missing.
+    #[inline]
+    fn index(&self, key: Q) -> &V
+        panics_only_if {
+            (specs.place (specs.against Q-PartialEq.eq K-Borrow.borrowed key) (specs.keys self.now) ≡ None)
+            ⊎ bounds-panic
+        }
+    {
+        self.get(key).expect("IndexMap: key not found")
+    }
+}

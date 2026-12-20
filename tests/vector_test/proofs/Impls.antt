@@ -1,0 +1,17 @@
+-- Copyright 2026 The indexmap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The bad hasher gives a key the same hash each time.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌^◌
+from Rattle.core.specs.Traits.Hash use Admits, Hashes, IsFixed, State
+from Rattle.vector_test.specs use Starts, crowd, digest
+from std.Path use subst, sym, ◌∙◌, ◌≡◌
+
+number_is : (key : State → State) (number : ℕ) → Hashes Starts (λ (write : State → State). write) key number
+    → number ≡ (key (crowd 0)).word % 4 * 2 ^ 62 + 5
+number_is key number it =
+    subst (λ start. Admits (digest (key start)) number) it.is_start.1
+      (subst (λ own. Admits (own (key it.start)) number) it.is_start.0 it.is_number)
+
+pub crowded-impl-SteadyHasher-for-Crowded-is_steady : IsFixed Starts
+crowded-impl-SteadyHasher-for-Crowded-is_steady key m n one other = number_is key m one ∙ sym (number_is key n other)
